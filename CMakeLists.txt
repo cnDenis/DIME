@@ -1,6 +1,13 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.15)
 
 project(dime)
+
+# Release: static CRT (/MT), no VC++ Redistributable on end-user machines.
+# Debug: dynamic CRT (/MDd), matches typical VS debugging workflows.
+if(MSVC)
+    cmake_policy(SET CMP0091 NEW)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "$<$<CONFIG:Debug>:MultiThreadedDebugDLL>$<$<NOT:$<CONFIG:Debug>>:MultiThreaded>")
+endif()
 
 # Source Files
 set(SOURCE_FILES
