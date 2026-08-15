@@ -30,6 +30,11 @@ STDAPI CKeyHandlerEditSession::DoEditSession(TfEditCookie ec)
     HRESULT hResult = S_OK;
 
     CKeyStateCategoryFactory* pKeyStateCategoryFactory = CKeyStateCategoryFactory::Instance();
+    if (!pKeyStateCategoryFactory)
+    {
+        return E_OUTOFMEMORY;
+    }
+
     CKeyStateCategory* pKeyStateCategory = pKeyStateCategoryFactory->MakeKeyStateCategory(_KeyState.Category, _pTextService);
 
     if (pKeyStateCategory)
@@ -38,7 +43,7 @@ STDAPI CKeyHandlerEditSession::DoEditSession(TfEditCookie ec)
         hResult = pKeyStateCategory->KeyStateHandler(_KeyState.Function, keyHandlerEditSessioDTO);
 
         pKeyStateCategory->Release();
-        pKeyStateCategoryFactory->Release();
+        // Do not Release the factory singleton here; it lives until DllMain PROCESS_DETACH.
     }
 
     return hResult;

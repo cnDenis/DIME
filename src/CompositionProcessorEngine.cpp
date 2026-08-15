@@ -675,13 +675,18 @@ BOOL CCompositionProcessorEngine::_StoreCmdCandidateString(_In_z_ LPCWSTR text, 
 
 BOOL CCompositionProcessorEngine::_AppendStoredCandidate(_Inout_ CDIMEArray<CCandidateListItem> *pOut, _In_z_ LPCWSTR text)
 {
-    if (!pOut || !text)
+    if (!pOut || !text || _cmdStorageUsed >= _kCmdStorageMax)
     {
         return FALSE;
     }
     CCandidateListItem* pLI = pOut->Append();
-    if (!pLI || !_StoreCmdCandidateString(text, &pLI->_ItemString))
+    if (!pLI)
     {
+        return FALSE;
+    }
+    if (!_StoreCmdCandidateString(text, &pLI->_ItemString))
+    {
+        pOut->RemoveAt(pOut->Count() - 1);
         return FALSE;
     }
     CStringRange emptyKey;
@@ -1172,18 +1177,15 @@ void CCompositionProcessorEngine::_ExpandCmdCandidates(_Inout_ CDIMEArray<CCandi
         else if (IsCmdCandidate(&pLI->_ItemString, DIME_CMD_ENG))
         {
             // 保留 CMD:ENG 原文, 上屏路径拦截; FindKeyCode 提示用途.
-            CCandidateListItem* pNew = rebuilt.Append();
-            if (pNew && _StoreCmdCandidateString(DIME_CMD_ENG, &pNew->_ItemString))
+            if (!_AppendStoredCandidate(&rebuilt, DIME_CMD_ENG))
             {
-                CStringRange hint;
-                if (_StoreCmdCandidateString(L"临时英文", &hint))
-                {
-                    pNew->_FindKeyCode.Set(hint);
-                }
-                else
-                {
-                    CStringRange emptyKey; emptyKey.Set(L"", 0); pNew->_FindKeyCode.Set(emptyKey);
-                }
+                continue;
+            }
+            CCandidateListItem* pNew = rebuilt.GetAt(rebuilt.Count() - 1);
+            CStringRange hint;
+            if (pNew && _StoreCmdCandidateString(L"临时英文", &hint))
+            {
+                pNew->_FindKeyCode.Set(hint);
             }
         }
         else

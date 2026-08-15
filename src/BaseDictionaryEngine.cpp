@@ -32,7 +32,11 @@ CBaseDictionaryEngine::~CBaseDictionaryEngine()
 
 VOID CBaseDictionaryEngine::SortListItemByFindKeyCode(_Inout_ CDIMEArray<CCandidateListItem> *pItemList)
 {
-    MergeSortByFindKeyCode(pItemList, 0, pItemList->Count() - 1);
+    if (pItemList == nullptr || pItemList->Count() == 0)
+    {
+        return;
+    }
+    MergeSortByFindKeyCode(pItemList, 0, static_cast<int>(pItemList->Count()) - 1);
 }
 
 //+---------------------------------------------------------------------------

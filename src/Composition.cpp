@@ -383,16 +383,18 @@ BOOL CDIME::_SetCompositionLanguage(TfEditCookie ec, _In_ ITfContext *pContext)
         return FALSE;
     }
     hr = _pComposition->GetRange(&pRangeComposition);
-    if (FAILED(hr))
+    if (FAILED(hr) || !pRangeComposition)
     {
+        pRangeComposition = nullptr;
         ret = FALSE;
         goto Exit;
     }
 
     // get our the language property
     hr = pContext->GetProperty(GUID_PROP_LANGID, &pLanguageProperty);
-    if (FAILED(hr))
+    if (FAILED(hr) || !pLanguageProperty)
     {
+        pLanguageProperty = nullptr;
         ret = FALSE;
         goto Exit;
     }
@@ -408,9 +410,16 @@ BOOL CDIME::_SetCompositionLanguage(TfEditCookie ec, _In_ ITfContext *pContext)
         goto Exit;
     }
 
-    pLanguageProperty->Release();
-    pRangeComposition->Release();
-
 Exit:
+    if (pLanguageProperty)
+    {
+        pLanguageProperty->Release();
+        pLanguageProperty = nullptr;
+    }
+    if (pRangeComposition)
+    {
+        pRangeComposition->Release();
+        pRangeComposition = nullptr;
+    }
     return ret;
 }

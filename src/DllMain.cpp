@@ -7,6 +7,7 @@
 #include "Private.h"
 #include "Globals.h"
 #include "DebugLog.h"
+#include "KeyStateCategory.h"
 
 //+---------------------------------------------------------------------------
 //
@@ -38,6 +39,7 @@ BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID pvReserved)
 
     case DLL_PROCESS_DETACH:
 
+        CKeyStateCategoryFactory::Shutdown();
         DeleteCriticalSection(&Global::CS);
 
         break;

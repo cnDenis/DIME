@@ -503,7 +503,8 @@ int wmain(int argc, wchar_t** argv)
     bool haveName = false;
     {
         size_t i = 0;
-        while (i <= textLen)
+        // i < textLen: an empty "line" at EOF would consume forever (i cannot advance).
+        while (i < textLen)
         {
             size_t lineEnd = i;
             while (lineEnd < textLen && text[lineEnd] != L'\r' && text[lineEnd] != L'\n')

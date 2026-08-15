@@ -882,6 +882,18 @@ LRESULT CALLBACK CStatusWindow::_WindowProcCallback(_In_ HWND wndHandle, UINT uM
         }
         break;
 
+    case WM_CAPTURECHANGED:
+        _isDragging = FALSE;
+        return 0;
+
+    case WM_CANCELMODE:
+        if (_isDragging)
+        {
+            _isDragging = FALSE;
+            ReleaseCapture();
+        }
+        return 0;
+
     case WM_POINTERACTIVATE:
         return PA_NOACTIVATE;
     }

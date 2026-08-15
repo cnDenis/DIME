@@ -52,13 +52,18 @@ CKeyStateCategory* CKeyStateCategoryFactory::MakeKeyStateCategory(KEYSTROKE_CATE
     return pKeyState;
 }
 
-void CKeyStateCategoryFactory::Release()
+void CKeyStateCategoryFactory::Shutdown()
 {
     if (_instance)
     {
         delete _instance;
         _instance = nullptr;
     }
+}
+
+void CKeyStateCategoryFactory::Release()
+{
+    Shutdown();
 }
 
 /*

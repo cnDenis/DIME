@@ -267,14 +267,17 @@ HRESULT CDIME::_HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContex
         goto Exit;
     }
 
-    // Enter temporary English mode by typing a capital letter on an empty buffer:
-    // the capital seeds the English text with its case preserved (e.g. "A...").
+    // Enter temporary English mode by typing a Shift+capital letter on an empty
+    // buffer. The capital seeds the English text with its case preserved (e.g. "A...").
+    // CapsLock alone must NOT trigger this: those letters are still wubi codes
+    // (lookup is case-insensitive). Require Shift, matching IsVirtualKeyNeed.
     if (wch >= L'A' && wch <= L'Z' &&
+        (GetKeyState(VK_SHIFT) & 0x8000) &&
         pCompositionProcessorEngine->GetVirtualKeyLength() == 0 &&
         !pCompositionProcessorEngine->IsEnglishInput())
     {
         pCompositionProcessorEngine->SetEnglishInput(TRUE);
-        DIME_DEBUG_LOG(L"english mode ON (capital letter triggered)");
+        DIME_DEBUG_LOG(L"english mode ON (Shift+capital triggered)");
         // Fall through to the English-collection branch below, which appends the
         // typed capital to the buffer and refreshes the window.
     }
@@ -555,6 +558,19 @@ HRESULT CDIME::_CreateAndStartCandidate(_In_ CCompositionProcessorEngine *pCompo
         }
     }
 
+    if (_pCandidateListUIPresenter && !_pCandidateListUIPresenter->HasCandidateWindow())
+    {
+        _pCandidateListUIPresenter->_EndCandidateList();
+        _pCandidateListUIPresenter->Release();
+        _pCandidateListUIPresenter = nullptr;
+        _candidateMode = CANDIDATE_NONE;
+        _isCandidateWithWildcard = FALSE;
+        if (SUCCEEDED(hr))
+        {
+            hr = E_FAIL;
+        }
+    }
+
     DIME_DEBUG_LOG(L"exit hr=0x%08X hasPresenter=%d hasWindow=%d",
         hr,
         _pCandidateListUIPresenter ? 1 : 0,
@@ -796,10 +812,22 @@ HRESULT CDIME::_HandleCompositionConvert(TfEditCookie ec, _In_ ITfContext *pCont
             }
             pDocumentMgr->Release();
         }
-        if (SUCCEEDED(hr))
+        if (SUCCEEDED(hr) && _pCandidateListUIPresenter && _pCandidateListUIPresenter->HasCandidateWindow())
         {
             _pCandidateListUIPresenter->_SetText(&candidateList, FALSE);
             _pCandidateListUIPresenter->_PresentCandidateWindow();
+        }
+        else if (_pCandidateListUIPresenter && !_pCandidateListUIPresenter->HasCandidateWindow())
+        {
+            _pCandidateListUIPresenter->_EndCandidateList();
+            _pCandidateListUIPresenter->Release();
+            _pCandidateListUIPresenter = nullptr;
+            _candidateMode = CANDIDATE_NONE;
+            _isCandidateWithWildcard = FALSE;
+            if (SUCCEEDED(hr))
+            {
+                hr = E_FAIL;
+            }
         }
     }
 

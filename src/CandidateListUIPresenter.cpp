@@ -1105,6 +1105,10 @@ void CCandidateListUIPresenter::_SetKeystrokeCode(_In_ CStringRange *pKeystrokeC
 
 void CCandidateListUIPresenter::_SetText(_In_ CDIMEArray<CCandidateListItem> *pCandidateList, BOOL isAddFindKeyCode)
 {
+    if (!_pCandidateWnd)
+    {
+        return;
+    }
     AddCandidateToCandidateListUI(pCandidateList, isAddFindKeyCode);
 
     SetPageIndexWithScrollInfo(pCandidateList);
@@ -1127,6 +1131,10 @@ void CCandidateListUIPresenter::_SetText(_In_ CDIMEArray<CCandidateListItem> *pC
 
 void CCandidateListUIPresenter::AddCandidateToCandidateListUI(_In_ CDIMEArray<CCandidateListItem> *pCandidateList, BOOL isAddFindKeyCode)
 {
+    if (!_pCandidateWnd || !pCandidateList)
+    {
+        return;
+    }
     for (UINT index = 0; index < pCandidateList->Count(); index++)
     {
         _pCandidateWnd->_AddString(pCandidateList->GetAt(index), isAddFindKeyCode);
@@ -1135,6 +1143,10 @@ void CCandidateListUIPresenter::AddCandidateToCandidateListUI(_In_ CDIMEArray<CC
 
 void CCandidateListUIPresenter::SetPageIndexWithScrollInfo(_In_ CDIMEArray<CCandidateListItem> *pCandidateList)
 {
+    if (!_pCandidateWnd || !pCandidateList)
+    {
+        return;
+    }
     UINT candCntInPage = _pIndexRange->Count();
     UINT bufferSize = pCandidateList->Count() / candCntInPage + 1;
     UINT* puPageIndex = new (std::nothrow) UINT[ bufferSize ];
@@ -1159,6 +1171,10 @@ void CCandidateListUIPresenter::SetPageIndexWithScrollInfo(_In_ CDIMEArray<CCand
 
 void CCandidateListUIPresenter::_ClearList()
 {
+    if (!_pCandidateWnd)
+    {
+        return;
+    }
     _pCandidateWnd->_ClearList();
     _pCandidateWnd->_InvalidateRect();
 }
@@ -1172,12 +1188,18 @@ void CCandidateListUIPresenter::_ClearList()
 
 void CCandidateListUIPresenter::_SetTextColor(COLORREF crColor, COLORREF crBkColor)
 {
-    _pCandidateWnd->_SetTextColor(crColor, crBkColor);
+    if (_pCandidateWnd)
+    {
+        _pCandidateWnd->_SetTextColor(crColor, crBkColor);
+    }
 }
 
 void CCandidateListUIPresenter::_SetFillColor(HBRUSH hBrush)
 {
-    _pCandidateWnd->_SetFillColor(hBrush);
+    if (_pCandidateWnd)
+    {
+        _pCandidateWnd->_SetFillColor(hBrush);
+    }
 }
 
 //+---------------------------------------------------------------------------
@@ -1188,6 +1210,14 @@ void CCandidateListUIPresenter::_SetFillColor(HBRUSH hBrush)
 
 DWORD_PTR CCandidateListUIPresenter::_GetSelectedCandidateString(_Outptr_result_maybenull_ const WCHAR **ppwchCandidateString)
 {
+    if (!_pCandidateWnd)
+    {
+        if (ppwchCandidateString)
+        {
+            *ppwchCandidateString = nullptr;
+        }
+        return 0;
+    }
     return _pCandidateWnd->_GetSelectedCandidateString(ppwchCandidateString);
 }
 
@@ -1199,6 +1229,10 @@ DWORD_PTR CCandidateListUIPresenter::_GetSelectedCandidateString(_Outptr_result_
 
 BOOL CCandidateListUIPresenter::_MoveSelection(_In_ int offSet)
 {
+    if (!_pCandidateWnd)
+    {
+        return FALSE;
+    }
     BOOL ret = _pCandidateWnd->_MoveSelection(offSet, TRUE);
     if (ret)
     {
@@ -1223,6 +1257,10 @@ BOOL CCandidateListUIPresenter::_MoveSelection(_In_ int offSet)
 
 BOOL CCandidateListUIPresenter::_SetSelection(_In_ int selectedIndex)
 {
+    if (!_pCandidateWnd)
+    {
+        return FALSE;
+    }
     BOOL ret = _pCandidateWnd->_SetSelection(selectedIndex, TRUE);
     if (ret)
     {
@@ -1302,6 +1340,10 @@ BOOL CCandidateListUIPresenter::_ExpandCandidateListIfNeeded()
 
 BOOL CCandidateListUIPresenter::_MovePage(_In_ int offSet)
 {
+    if (!_pCandidateWnd)
+    {
+        return FALSE;
+    }
     if (_NeedsExpandBeforePageDown(offSet))
     {
         if (!_ExpandCandidateListIfNeeded())
@@ -1352,6 +1394,10 @@ void CCandidateListUIPresenter::_MoveWindowToTextExt()
 
 VOID CCandidateListUIPresenter::_LayoutChangeNotification(_In_ RECT *lpRect)
 {
+    if (!_pCandidateWnd || !lpRect)
+    {
+        return;
+    }
     if (lpRect->right <= lpRect->left && lpRect->bottom <= lpRect->top)
     {
         return;
@@ -1655,13 +1701,16 @@ HRESULT CCandidateListUIPresenter::MakeCandidateWindow(_In_ ITfContext *pContext
 
     HWND parentWndHandle = nullptr;
     ITfContextView* pView = nullptr;
-    if (SUCCEEDED(pContextDocument->GetActiveView(&pView)))
+    if (SUCCEEDED(pContextDocument->GetActiveView(&pView)) && pView)
     {
         pView->GetWnd(&parentWndHandle);
+        pView->Release();
+        pView = nullptr;
     }
 
     if (!_pCandidateWnd->_Create(_atom, wndWidth, parentWndHandle))
     {
+        DisposeCandidateWindow();
         hr = E_OUTOFMEMORY;
         goto Exit;
     }

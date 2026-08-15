@@ -61,8 +61,11 @@ void CDIME::_UpdateLanguageBarOnSetFocus(_In_ ITfDocumentMgr *pDocMgrFocus)
         }
     }
 
-    CCompositionProcessorEngine* pCompositionProcessorEngine = nullptr;
-    pCompositionProcessorEngine = _pCompositionProcessorEngine;
+    CCompositionProcessorEngine* pCompositionProcessorEngine = _pCompositionProcessorEngine;
+    if (pCompositionProcessorEngine == nullptr)
+    {
+        return;
+    }
 
     pCompositionProcessorEngine->SetLanguageBarStatus(TF_LBI_STATUS_DISABLED, needDisableButtons);
 }

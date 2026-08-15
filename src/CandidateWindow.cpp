@@ -60,6 +60,7 @@ HBITMAP CreateTintedStatusIconBitmap(int size, DWORD iconResId, COLORREF tintCol
     HDC hdcScreen = GetDC(nullptr);
     if (!hdcScreen)
     {
+        DestroyIcon(hIcon);
         return nullptr;
     }
 
@@ -67,6 +68,7 @@ HBITMAP CreateTintedStatusIconBitmap(int size, DWORD iconResId, COLORREF tintCol
     ReleaseDC(nullptr, hdcScreen);
     if (!hdcMem)
     {
+        DestroyIcon(hIcon);
         return nullptr;
     }
 
@@ -81,7 +83,12 @@ HBITMAP CreateTintedStatusIconBitmap(int size, DWORD iconResId, COLORREF tintCol
     HBITMAP hBitmap = CreateDIBSection(hdcMem, &bitmapInfo, DIB_RGB_COLORS, &pvBits, nullptr, 0);
     if (!hBitmap || !pvBits)
     {
+        if (hBitmap)
+        {
+            DeleteObject(hBitmap);
+        }
         DeleteDC(hdcMem);
+        DestroyIcon(hIcon);
         return nullptr;
     }
 
@@ -112,6 +119,7 @@ HBITMAP CreateTintedStatusIconBitmap(int size, DWORD iconResId, COLORREF tintCol
 
     SelectObject(hdcMem, hOldBitmap);
     DeleteDC(hdcMem);
+    DestroyIcon(hIcon);
     return hBitmap;
 }
 
@@ -239,7 +247,7 @@ BOOL CCandidateWindow::_Create(ATOM atom, _In_ UINT wndWidth, _In_opt_ HWND pare
     _ResizeWindow();
 
 Exit:
-    return TRUE;
+    return ret;
 }
 
 BOOL CCandidateWindow::_CreateMainWindow(ATOM atom, _In_opt_ HWND parentWndHandle)
@@ -622,10 +630,15 @@ void CCandidateWindow::_OnPaint(_In_ HDC dcHandle, _In_ PAINTSTRUCT *pPaintStruc
 
     FillRect(dcHandle, &pPaintStruct->rcPaint, _brshBkColor);
 
+    // Layout from the client origin. rcPaint is only the clip (BeginPaint);
+    // using it as the row origin misplaces text on partial invalidates.
+    RECT rcClient = {0};
+    _GetClientRect(&rcClient);
+
     int yOffset = _GetEncodingRowHeight();
     if (yOffset > 0)
     {
-        _DrawHeaderRow(dcHandle, &pPaintStruct->rcPaint);
+        _DrawHeaderRow(dcHandle, &rcClient);
     }
 
     if (_IsActiveInputLayout())
@@ -638,9 +651,9 @@ void CCandidateWindow::_OnPaint(_In_ HDC dcHandle, _In_ PAINTSTRUCT *pPaintStruc
             _AdjustPageIndex(currentPage, currentPageIndex);
         }
 
-        RECT listPaint = pPaintStruct->rcPaint;
-        listPaint.top += yOffset;
-        _DrawList(dcHandle, currentPageIndex, &listPaint, yOffset);
+        RECT listRect = rcClient;
+        listRect.top += yOffset;
+        _DrawList(dcHandle, currentPageIndex, &listRect, yOffset);
     }
 
     SelectObject(dcHandle, hFontOld);
@@ -964,12 +977,12 @@ void CCandidateWindow::_DrawHeaderRow(_In_ HDC dcHandle, _In_ RECT *prc)
         }
 
         RECT rcText = rcRow;
-        rcText.left = textLeft;
+        rcText.left = prc->left + textLeft;
         rcText.right = prc->right;
 
         SetTextColor(dcHandle, CANDWND_NUM_COLOR);
         SetBkColor(dcHandle, GetSysColor(CANDWND_HEADER_BK_SYSCOLOR));
-        ExtTextOut(dcHandle, textLeft, rcRow.top + cyOffset, ETO_OPAQUE, &rcText, drawKey, (DWORD)_keystrokeCodeLen, NULL);
+        ExtTextOut(dcHandle, prc->left + textLeft, rcRow.top + cyOffset, ETO_OPAQUE, &rcText, drawKey, (DWORD)_keystrokeCodeLen, NULL);
     }
 
     _DrawStatusIcons(dcHandle, &rcRow);
@@ -1023,7 +1036,7 @@ void CCandidateWindow::_DrawList(_In_ HDC dcHandle, _In_ UINT iIndex, _In_ RECT 
         SetTextColor(dcHandle, CANDWND_NUM_COLOR);
         SetBkColor(dcHandle, GetSysColor(COLOR_3DHIGHLIGHT));
 
-        ExtTextOut(dcHandle, PageCountPosition * cxLine, rc.top + cyOffset, ETO_OPAQUE, &rc, pageCountString, (UINT)wcslen(pageCountString), NULL);
+        ExtTextOut(dcHandle, rc.left, rc.top + cyOffset, ETO_OPAQUE, &rc, pageCountString, (UINT)wcslen(pageCountString), NULL);
 
         rc.left = prc->left + textLeft;
         rc.right = prc->right;
@@ -1034,7 +1047,7 @@ void CCandidateWindow::_DrawList(_In_ HDC dcHandle, _In_ UINT iIndex, _In_ RECT 
         SetTextColor(dcHandle, _crTextColor);
         SetBkColor(dcHandle, GetSysColor(COLOR_3DHIGHLIGHT));
 
-        ExtTextOut(dcHandle, textLeft, rc.top + cyOffset, ETO_OPAQUE, &rc, pItemList->_ItemString.Get(), (DWORD)pItemList->_ItemString.GetLength(), NULL);
+        ExtTextOut(dcHandle, prc->left + textLeft, rc.top + cyOffset, ETO_OPAQUE, &rc, pItemList->_ItemString.Get(), (DWORD)pItemList->_ItemString.GetLength(), NULL);
 
         DWORD_PTR suffixLen = pItemList->_FindKeyCode.GetLength();
         if (suffixLen > 0)
@@ -1042,7 +1055,7 @@ void CCandidateWindow::_DrawList(_In_ HDC dcHandle, _In_ UINT iIndex, _In_ RECT 
             SIZE itemSize = {0};
             GetTextExtentPoint32(dcHandle, pItemList->_ItemString.Get(), (int)pItemList->_ItemString.GetLength(), &itemSize);
 
-            int suffixLeft = textLeft + itemSize.cx;
+            int suffixLeft = prc->left + textLeft + itemSize.cx;
             // Encoding code shown in the default num color (no selection tint).
             SetTextColor(dcHandle, CANDWND_NUM_COLOR);
             // 不用 ETO_OPAQUE, 避免背景矩形从 textLeft 起涂掉已绘制的汉字.
