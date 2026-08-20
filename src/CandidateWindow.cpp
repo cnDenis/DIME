@@ -204,6 +204,7 @@ CCandidateWindow::CCandidateWindow(_In_ CANDWNDCALLBACK pfnCallback, _In_ void *
     _isFullWidth = FALSE;
     _isChinesePunctuation = TRUE;
     _isPinyinMode = FALSE;
+    _hasPinyinPrefixZ = FALSE;
     _isEnglishMode = FALSE;
     _isOnlyCommon = FALSE;
 }
@@ -777,9 +778,24 @@ void CCandidateWindow::_SetInputModeStatus(BOOL isFullWidth, BOOL isChinesePunct
 
 void CCandidateWindow::_SetPinyinMode(BOOL isPinyinMode)
 {
+    if (!isPinyinMode)
+    {
+        // 退出拼音态时清前缀, 避免 Refresh 顺序导致残留一帧.
+        _hasPinyinPrefixZ = FALSE;
+    }
     if (_isPinyinMode != isPinyinMode)
     {
         _isPinyinMode = isPinyinMode;
+        _RepaintNow();
+    }
+}
+
+void CCandidateWindow::_SetPinyinPrefixZ(BOOL hasPinyinPrefixZ)
+{
+    if (_hasPinyinPrefixZ != hasPinyinPrefixZ)
+    {
+        _hasPinyinPrefixZ = hasPinyinPrefixZ;
+        _ResizeWindow();
         _RepaintNow();
     }
 }
@@ -966,23 +982,46 @@ void CCandidateWindow::_DrawHeaderRow(_In_ HDC dcHandle, _In_ RECT *prc)
         ExtTextOut(dcHandle, tagX, rcRow.top + cyOffset, ETO_OPAQUE, &rcTag, L"英", 1, NULL);
     }
 
-    if (_keystrokeCodeLen > 0)
+    if (_hasPinyinPrefixZ || _keystrokeCodeLen > 0)
     {
-        WCHAR drawKey[ENGLISH_MAX_CODE_LENGTH + 1] = {L'\0'};
-        for (DWORD_PTR k = 0; k < _keystrokeCodeLen && k <= ENGLISH_MAX_CODE_LENGTH; k++)
+        int drawX = prc->left + textLeft;
+        SetBkColor(dcHandle, GetSysColor(CANDWND_HEADER_BK_SYSCOLOR));
+
+        if (_hasPinyinPrefixZ)
         {
-            // Preserve the user's casing for English input; lowercase the rest
-            // (wubi/pinyin codes) for a consistent display.
-            drawKey[k] = _isEnglishMode ? _keystrokeCode[k] : _ToLowerChar(_keystrokeCode[k]);
+            // 前缀 z 近黑, 后续编码灰蓝; 不透明区只盖单字, 避免把后面编码刷成同色.
+            WCHAR prefixZ = L'z';
+            SIZE zSize = {0};
+            GetTextExtentPoint32(dcHandle, &prefixZ, 1, &zSize);
+            RECT rcZ = rcRow;
+            rcZ.left = drawX;
+            rcZ.right = drawX + zSize.cx;
+            SetTextColor(dcHandle, CANDWND_PINYIN_PREFIX_COLOR);
+            ExtTextOut(dcHandle, drawX, rcRow.top + cyOffset, ETO_OPAQUE, &rcZ, &prefixZ, 1, NULL);
+            drawX += zSize.cx;
         }
 
         RECT rcText = rcRow;
-        rcText.left = prc->left + textLeft;
+        rcText.left = drawX;
         rcText.right = prc->right;
 
-        SetTextColor(dcHandle, CANDWND_NUM_COLOR);
-        SetBkColor(dcHandle, GetSysColor(CANDWND_HEADER_BK_SYSCOLOR));
-        ExtTextOut(dcHandle, prc->left + textLeft, rcRow.top + cyOffset, ETO_OPAQUE, &rcText, drawKey, (DWORD)_keystrokeCodeLen, NULL);
+        if (_keystrokeCodeLen > 0)
+        {
+            WCHAR drawKey[ENGLISH_MAX_CODE_LENGTH + 1] = {L'\0'};
+            for (DWORD_PTR k = 0; k < _keystrokeCodeLen && k <= ENGLISH_MAX_CODE_LENGTH; k++)
+            {
+                // Preserve the user's casing for English input; lowercase the rest
+                // (wubi/pinyin codes) for a consistent display.
+                drawKey[k] = _isEnglishMode ? _keystrokeCode[k] : _ToLowerChar(_keystrokeCode[k]);
+            }
+
+            SetTextColor(dcHandle, CANDWND_NUM_COLOR);
+            ExtTextOut(dcHandle, drawX, rcRow.top + cyOffset, ETO_OPAQUE, &rcText, drawKey, (DWORD)_keystrokeCodeLen, NULL);
+        }
+        else
+        {
+            ExtTextOut(dcHandle, drawX, rcRow.top + cyOffset, ETO_OPAQUE, &rcText, L"", 0, NULL);
+        }
     }
 
     _DrawStatusIcons(dcHandle, &rcRow);

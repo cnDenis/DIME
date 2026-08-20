@@ -52,12 +52,13 @@ public:
     void _SetInputModeStatus(BOOL isFullWidth, BOOL isChinesePunctuation);
     void _SetOnlyCommonMode(BOOL isOnlyCommon);
     void _SetPinyinMode(BOOL isPinyinMode);
+    void _SetPinyinPrefixZ(BOOL hasPinyinPrefixZ); // 编码区前缀 z (近黑, 不参与检索)
     void _SetEnglishMode(BOOL isEnglishMode);
     void _ClearList();
     void _UpdateLayout();
     BOOL _HasEncodingLine() const { return _IsActiveInputLayout(); }
     static void ClearStatusIconCache();
-    BOOL _IsActiveInputLayout() const { return _keystrokeCodeLen > 0 || _candidateList.Count() > 0 || _isPinyinMode || _isEnglishMode; }
+    BOOL _IsActiveInputLayout() const { return _keystrokeCodeLen > 0 || _candidateList.Count() > 0 || _isPinyinMode || _isEnglishMode || _hasPinyinPrefixZ; }
     UINT _GetCount()
     {
         return _candidateList.Count();
@@ -145,6 +146,7 @@ private:
     BOOL _isFullWidth;
     BOOL _isChinesePunctuation;
     BOOL _isPinyinMode;
+    BOOL _hasPinyinPrefixZ; // 与引擎 HasPinyinPrefixZ 同步, 供标题行分色绘制
     BOOL _isEnglishMode;
     BOOL _isOnlyCommon;
 };

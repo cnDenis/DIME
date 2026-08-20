@@ -138,9 +138,12 @@ public:
     // so it can be displayed on the right side of each candidate.
     BOOL GetWubiCodeForWord(_In_ const CStringRange *pWord, _Inout_ CStringRange *pCode);
 
-    // Temporary pinyin input mode (triggered by 'z' on an empty buffer)
+    // 临时拼音 (空缓冲按 z 进入).
     BOOL IsPinyinInput() { return _isPinyinInput; }
-    void SetPinyinInput(BOOL v) { _isPinyinInput = v; }
+    void SetPinyinInput(BOOL v);
+    // 模式切换留下的前缀 z: 编码区显示, 不参与拼音检索; Enter 编码上屏时一并提交.
+    BOOL HasPinyinPrefixZ() const { return _hasPinyinPrefixZ; }
+    void SetPinyinPrefixZ(BOOL v) { _hasPinyinPrefixZ = (v ? TRUE : FALSE); }
 
     // Temporary English input mode (triggered by ';' on an empty buffer).
     // Characters are collected literally (no dictionary lookup) and committed
@@ -331,6 +334,7 @@ private:
     BOOL _isComLessMode : 1;
     BOOL _candidatesTruncated : 1;
     BOOL _isPinyinInput : 1;
+    BOOL _hasPinyinPrefixZ : 1; // 空码 z 进入拼音时的显示前缀, 不在 keystroke 缓冲里
     BOOL _isEnglishInput : 1;
     BOOL _isOnlyCommon : 1;     // "only common characters" filter (GB2312)
     BOOL _emptyCodeSearchFull : 1; // 空码时回退全码表

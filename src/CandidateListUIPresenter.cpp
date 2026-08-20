@@ -1012,20 +1012,22 @@ void CCandidateListUIPresenter::_RefreshCandidateContent(
         SendMessage(hwnd, WM_SETREDRAW, FALSE, 0);
     }
 
-    // Reflect the temporary pinyin / English input modes on the candidate window
-    // so the "拼" / "英" tag shows in the header row.
+    // 同步临时拼音 / 英文态到候选窗: 标题行 "拼" / "英", 以及拼音前缀 z.
     BOOL isPinyinMode = FALSE;
     BOOL isEnglishMode = FALSE;
+    BOOL hasPinyinPrefixZ = FALSE;
     CCompositionProcessorEngine* pEngine = _pTextService ? _pTextService->GetCompositionProcessorEngine() : nullptr;
     if (pEngine)
     {
         isPinyinMode = pEngine->IsPinyinInput();
         isEnglishMode = pEngine->IsEnglishInput();
+        hasPinyinPrefixZ = pEngine->HasPinyinPrefixZ();
     }
     if (_pCandidateWnd)
     {
         _pCandidateWnd->_SetPinyinMode(isPinyinMode);
         _pCandidateWnd->_SetEnglishMode(isEnglishMode);
+        _pCandidateWnd->_SetPinyinPrefixZ(hasPinyinPrefixZ);
     }
 
     _ClearList();
@@ -1057,7 +1059,7 @@ void CCandidateListUIPresenter::_RefreshCandidateContent(
 
     BOOL hasContent = (pKeystrokeCode && pKeystrokeCode->GetLength() > 0) ||
         (pCandidateList && pCandidateList->Count() > 0) ||
-        isPinyinMode || isEnglishMode;
+        isPinyinMode || isEnglishMode || hasPinyinPrefixZ;
 
     DIME_DEBUG_LOG(L"Refresh keystrokeLen=%llu candidates=%u hasContent=%d isShowMode=%d",
         pKeystrokeCode ? pKeystrokeCode->GetLength() : 0,

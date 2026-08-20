@@ -217,13 +217,15 @@ HRESULT CDIME::_HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContex
 
     // Add virtual key to composition processor engine
     //
-    // Temporary pinyin mode: when the buffer is empty and the user types 'z',
-    // switch to pinyin input. 'z' itself is consumed as the mode switch and is
-    // NOT added to the keystroke buffer.
+    // 空缓冲按 z: 进入临时拼音. z 只作显示前缀 (不入缓冲, 不参与检索);
+    // Enter 编码上屏时再拼回去. 临时英文下 z 按普通字母收集, 勿抢成拼音开关.
     if (wch == L'z' && pCompositionProcessorEngine->GetVirtualKeyLength() == 0 &&
-        !pCompositionProcessorEngine->IsPinyinInput() && pCompositionProcessorEngine->IsPinyinDictionaryAvailable())
+        !pCompositionProcessorEngine->IsPinyinInput() &&
+        !pCompositionProcessorEngine->IsEnglishInput() &&
+        pCompositionProcessorEngine->IsPinyinDictionaryAvailable())
     {
         pCompositionProcessorEngine->SetPinyinInput(TRUE);
+        pCompositionProcessorEngine->SetPinyinPrefixZ(TRUE);
         DIME_DEBUG_LOG(L"pinyin mode ON (z triggered)");
 
         // Show the candidate window immediately with the "拼" indicator, even
@@ -638,16 +640,39 @@ HRESULT CDIME::_RefreshActiveCandidateUI(TfEditCookie ec, _In_ ITfContext *pCont
 
 HRESULT CDIME::_HandleCompositionFinalizeRaw(TfEditCookie ec, _In_ ITfContext *pContext)
 {
-    // Enter during composition: commit the raw typed code (the English letters
-    // entered so far) as literal text and clear, instead of the Chinese candidate.
+    // Enter: 上屏已输入的编码原文, 而非当前候选汉字.
     if (_pCompositionProcessorEngine)
     {
         DWORD_PTR len = _pCompositionProcessorEngine->GetVirtualKeyLength();
-        if (len > 0 && _pCompositionProcessorEngine->GetKeystrokeBuffer())
+        BOOL hasPrefixZ = _pCompositionProcessorEngine->HasPinyinPrefixZ();
+        if (hasPrefixZ || len > 0)
         {
-            CStringRange raw;
-            raw.Set(_pCompositionProcessorEngine->GetKeystrokeBuffer()->Get(), len);
-            _AddCharAndFinalize(ec, pContext, &raw);
+            if (hasPrefixZ && len > 0 && _pCompositionProcessorEngine->GetKeystrokeBuffer())
+            {
+                // 前缀 z 不在缓冲里, 上屏时拼到最前. 栈长 = z + 编码 + NUL.
+                WCHAR rawBuf[PINYIN_MAX_CODE_LENGTH + 2] = {L'\0'};
+                DWORD_PTR copyLen = min(len, static_cast<DWORD_PTR>(PINYIN_MAX_CODE_LENGTH));
+                rawBuf[0] = L'z';
+                memcpy(rawBuf + 1, _pCompositionProcessorEngine->GetKeystrokeBuffer()->Get(),
+                    copyLen * sizeof(WCHAR));
+                CStringRange raw;
+                raw.Set(rawBuf, copyLen + 1);
+                _AddCharAndFinalize(ec, pContext, &raw);
+            }
+            else if (hasPrefixZ)
+            {
+                // 只有前缀 z, 尚未输入拼音: 上屏单个 z.
+                WCHAR z = L'z';
+                CStringRange raw;
+                raw.Set(&z, 1);
+                _AddCharAndFinalize(ec, pContext, &raw);
+            }
+            else if (len > 0 && _pCompositionProcessorEngine->GetKeystrokeBuffer())
+            {
+                CStringRange raw;
+                raw.Set(_pCompositionProcessorEngine->GetKeystrokeBuffer()->Get(), len);
+                _AddCharAndFinalize(ec, pContext, &raw);
+            }
         }
     }
     _HandleComplete(ec, pContext);

@@ -62,6 +62,7 @@
 #define CANDWND_SELECTED_ITEM_COLOR		(RGB(0xFF, 0xFF, 0xFF))   // white text on selection
 #define CANDWND_SELECTED_BK_COLOR		(RGB(0x4C, 0x8B, 0xF5))   // azure blue selection
 #define CANDWND_ITEM_COLOR				(RGB(0x20, 0x20, 0x20))   // near-black candidate text
+#define CANDWND_PINYIN_PREFIX_COLOR		(RGB(0x20, 0x20, 0x20))   // 拼音前缀 z: 近黑, 区别于灰蓝编码
 
 //---------------------------------------------------------------------
 // defined modifier

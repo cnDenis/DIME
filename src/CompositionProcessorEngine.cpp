@@ -110,6 +110,7 @@ CCompositionProcessorEngine::CCompositionProcessorEngine()
     _mainDictionaryName[0] = L'\0';
     StringCchCopy(_mainDictionaryName, ARRAYSIZE(_mainDictionaryName), TEXTSERVICE_DIC_STEM);
     _isPinyinInput = FALSE;
+    _hasPinyinPrefixZ = FALSE;
     _isEnglishInput = FALSE;
     _isOnlyCommon = FALSE;
     _emptyCodeSearchFull = TRUE;
@@ -416,10 +417,21 @@ void CCompositionProcessorEngine::PurgeVirtualKey()
     // persisted "only common characters" mode and desync the candidate-window
     // indicator from the actual dictionary filter.
     _isPinyinInput = FALSE;
+    _hasPinyinPrefixZ = FALSE;
     _isEnglishInput = FALSE;
 }
 
-WCHAR CCompositionProcessorEngine::GetVirtualKey(DWORD_PTR dwIndex) 
+void CCompositionProcessorEngine::SetPinyinInput(BOOL v)
+{
+    _isPinyinInput = (v ? TRUE : FALSE);
+    if (!v)
+    {
+        // 退出临时拼音时一并清掉显示前缀, 避免残留到下次组字.
+        _hasPinyinPrefixZ = FALSE;
+    }
+}
+
+WCHAR CCompositionProcessorEngine::GetVirtualKey(DWORD_PTR dwIndex)
 { 
     if (dwIndex < _keystrokeBuffer.GetLength())
     {
