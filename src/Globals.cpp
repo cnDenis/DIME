@@ -335,6 +335,24 @@ USHORT ModifiersValue = 0;
 BOOL   IsShiftKeyDownOnly = FALSE;
 BOOL   IsControlKeyDownOnly = FALSE;
 BOOL   IsAltKeyDownOnly = FALSE;
+// Win 不在 TF_MOD_* 里. 按着时字母仍是普通字符, 不记这一位就会进五笔码表.
+static BOOL WinModifierDown = FALSE;
+
+// 修饰键是否按下. GetKeyState 跟的是本线程已取出的消息;
+// 切窗口后按下落在旧窗口时, 用 GetAsyncKeyState 补物理状态.
+// 正在处理这个修饰键自己的抬起时不再采信 async, 避免松开后位被粘住.
+static BOOL ModifierIsDown(UINT vk, SHORT sks, WPARAM wParam, LPARAM lParam)
+{
+    if (sks & 0x8000)
+    {
+        return TRUE;
+    }
+    if (((wParam & 0xff) == vk) && (lParam & 0x80000000))
+    {
+        return FALSE;
+    }
+    return (GetAsyncKeyState(vk) & 0x8000) ? TRUE : FALSE;
+}
 
 BOOL UpdateModifiers(WPARAM wParam, LPARAM lParam)
 {
@@ -449,20 +467,58 @@ BOOL UpdateModifiers(WPARAM wParam, LPARAM lParam)
         break;
     }
 
-    if (!(sksMenu & 0x8000))
+    // 切窗口时修饰键的 KEYDOWN 落在旧窗口, 这里的 ModifiersValue 会一直是 0,
+    // Ctrl+字母就被当成无修饰的五笔键吃掉. 按当前真实状态补上通用位.
+    if (!ModifierIsDown(VK_MENU, sksMenu, wParam, lParam))
     {
         ModifiersValue &= ~TF_MOD_ALLALT;
     }
-    if (!(sksCtrl & 0x8000))
+    else if (!(ModifiersValue & TF_MOD_ALT))
+    {
+        ModifiersValue |= TF_MOD_ALT;
+    }
+
+    if (!ModifierIsDown(VK_CONTROL, sksCtrl, wParam, lParam))
     {
         ModifiersValue &= ~TF_MOD_ALLCONTROL;
     }
-    if (!(sksShft & 0x8000))
+    else if (!(ModifiersValue & TF_MOD_CONTROL))
+    {
+        ModifiersValue |= TF_MOD_CONTROL;
+    }
+
+    if (!ModifierIsDown(VK_SHIFT, sksShft, wParam, lParam))
     {
         ModifiersValue &= ~TF_MOD_ALLSHIFT;
     }
+    else if (!(ModifiersValue & TF_MOD_SHIFT))
+    {
+        ModifiersValue |= TF_MOD_SHIFT;
+    }
+
+    SHORT sksLWin = GetKeyState(VK_LWIN);
+    SHORT sksRWin = GetKeyState(VK_RWIN);
+    WinModifierDown = ModifierIsDown(VK_LWIN, sksLWin, wParam, lParam) ||
+        ModifierIsDown(VK_RWIN, sksRWin, wParam, lParam);
 
     return TRUE;
+}
+
+BOOL IsCommandModifierDown()
+{
+    // Win+字母的 ToUnicode 仍是普通字母, 必须单独放行.
+    if (WinModifierDown)
+    {
+        return TRUE;
+    }
+    BOOL ctrl = (ModifiersValue & TF_MOD_CONTROL) ? TRUE : FALSE;
+    BOOL alt = (ModifiersValue & TF_MOD_ALT) ? TRUE : FALSE;
+    // Ctrl+Alt 是 AltGr, 留给字符输入.
+    if (ctrl && alt)
+    {
+        return FALSE;
+    }
+    return (ctrl || alt) ? TRUE : FALSE;
 }
 
 //---------------------------------------------------------------------

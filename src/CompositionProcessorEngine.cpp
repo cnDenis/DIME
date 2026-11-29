@@ -339,6 +339,12 @@ BOOL CCompositionProcessorEngine::AddVirtualKey(WCHAR wch)
         return FALSE;
     }
 
+    // Ctrl+字母会被 ToUnicode 翻成 U+0001..U+001A, 没有字形, 上屏就是一个口.
+    if (wch < 0x20)
+    {
+        return FALSE;
+    }
+
     DWORD_PTR srgKeystrokeBufLen = _keystrokeBuffer.GetLength();
     DWORD_PTR maxKeystrokeLen = _isEnglishInput ? ENGLISH_MAX_CODE_LENGTH
         : (_isPinyinInput ? PINYIN_MAX_CODE_LENGTH : WUBI_MAX_CODE_LENGTH);
@@ -4283,12 +4289,40 @@ static BOOL _TryAssignCandidatePageKeyForMode(UINT uCode, WCHAR wch, BOOL fCompo
 //     If engine need this virtual key code, returns true. Otherwise returns false.
 //----------------------------------------------------------------------------
 
+static BOOL IsModifierVirtualKey(UINT uCode)
+{
+    switch (uCode)
+    {
+    case VK_SHIFT:
+    case VK_LSHIFT:
+    case VK_RSHIFT:
+    case VK_CONTROL:
+    case VK_LCONTROL:
+    case VK_RCONTROL:
+    case VK_MENU:
+    case VK_LMENU:
+    case VK_RMENU:
+    case VK_LWIN:
+    case VK_RWIN:
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
 BOOL CCompositionProcessorEngine::IsVirtualKeyNeed(UINT uCode, _In_reads_(1) WCHAR *pwch, BOOL fComposing, CANDIDATE_MODE candidateMode, BOOL hasCandidateWithWildcard, _Out_opt_ _KEYSTROKE_STATE *pKeyState)
 {
     if (pKeyState)
     {
         pKeyState->Category = CATEGORY_NONE;
         pKeyState->Function = FUNCTION_NONE;
+    }
+
+    // 快捷键交给目标程序. 修饰键自己的按下/抬起除外, 避免单独按 Ctrl 或 Win 就打断组字判断.
+    // Ctrl+Alt (AltGr) 不是快捷键, IsCommandModifierDown 已排除. Win 按着时也放行.
+    if (Global::IsCommandModifierDown() && !IsModifierVirtualKey(uCode))
+    {
+        return FALSE;
     }
 
     //

@@ -63,6 +63,20 @@ HRESULT CDIME::_StartCompositionAt(TfEditCookie ec, _In_ ITfContext *pContext)
     ITfRange* pRangeInsert = nullptr;
     ITfContextComposition* pContextComposition = nullptr;
     ITfComposition* pComposition = nullptr;
+    TF_SELECTION currentSelection = {};
+    ULONG fetched = 0;
+    BOOL selectionEmpty = TRUE;
+
+    // 光标(空选区)时, 查询到的范围有时会带上旁边已有的字. 先记住选区是不是空的.
+    if (SUCCEEDED(pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &currentSelection, &fetched)) &&
+        fetched == 1 && currentSelection.range != nullptr)
+    {
+        selectionEmpty = FALSE;
+        if (FAILED(currentSelection.range->IsEmpty(ec, &selectionEmpty)))
+        {
+            selectionEmpty = FALSE;
+        }
+    }
 
     if (FAILED(pContext->QueryInterface(IID_ITfInsertAtSelection, (void **)&pInsertAtSelection)))
     {
@@ -80,22 +94,35 @@ HRESULT CDIME::_StartCompositionAt(TfEditCookie ec, _In_ ITfContext *pContext)
         goto Exit;
     }
 
+    // 空选区以真实光标起组字. QUERYONLY 的范围可能向左多盖一个字,
+    // 收到它的起点会把光标挪到那个字前面.
+    ITfRange* pCompositionRange = pRangeInsert;
+    if (selectionEmpty && currentSelection.range != nullptr)
+    {
+        pCompositionRange = currentSelection.range;
+    }
+
     if (FAILED(pContext->QueryInterface(IID_ITfContextComposition, (void **)&pContextComposition)))
     {
         hr = E_FAIL;
         goto Exit;
     }
 
-    if (SUCCEEDED(pContextComposition->StartComposition(ec, pRangeInsert, this, &pComposition)) && (pComposition != nullptr))
+    if (SUCCEEDED(pContextComposition->StartComposition(ec, pCompositionRange, this, &pComposition)) && (pComposition != nullptr))
     {
+        _wroteCompositionText = FALSE;
         _SetComposition(pComposition);
 
-        TF_SELECTION tfSelection = {0};
-        tfSelection.range = pRangeInsert;
-        tfSelection.style.ase = TF_AE_NONE;
-        tfSelection.style.fInterimChar = FALSE;
-
-        pContext->SetSelection(ec, 1, &tfSelection);
+        // 有选区时保留用户的高亮, 上屏仍按选区替换. 不要改成查询回来的另一段范围.
+        // 空选区把插入点维持在原来的光标上.
+        if (selectionEmpty && currentSelection.range != nullptr)
+        {
+            TF_SELECTION tfSelection = {0};
+            tfSelection.range = currentSelection.range;
+            tfSelection.style.ase = TF_AE_NONE;
+            tfSelection.style.fInterimChar = FALSE;
+            pContext->SetSelection(ec, 1, &tfSelection);
+        }
         _SaveCompositionContext(pContext);
         _OnCompositionStarted(ec, pContext);
         hr = S_OK;
@@ -106,6 +133,11 @@ HRESULT CDIME::_StartCompositionAt(TfEditCookie ec, _In_ ITfContext *pContext)
     }
 
 Exit:
+    if (currentSelection.range != nullptr)
+    {
+        currentSelection.range->Release();
+    }
+
     if (pContextComposition != nullptr)
     {
         pContextComposition->Release();

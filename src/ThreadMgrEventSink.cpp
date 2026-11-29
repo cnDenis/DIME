@@ -48,7 +48,11 @@ STDAPI CDIME::OnUninitDocumentMgr(_In_ ITfDocumentMgr *pDocMgr)
 
 STDAPI CDIME::OnSetFocus(_In_ ITfDocumentMgr *pDocMgrFocus, _In_ ITfDocumentMgr *pDocMgrPrevFocus)
 {
-    pDocMgrPrevFocus;
+    // 换了文档就丢掉上一段组字. 范围留着的话, 回来后会盖住新光标旁的已有字.
+    if (pDocMgrFocus != pDocMgrPrevFocus)
+    {
+        _AbandonCompositionForFocusLoss();
+    }
 
     _InitTextEditSink(pDocMgrFocus);
 

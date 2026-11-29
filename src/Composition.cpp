@@ -29,11 +29,15 @@ STDAPI CDIME::OnCompositionTerminated(TfEditCookie ecWrite, _In_ ITfComposition 
         (_pComposition == pComposition) ? 1 : 0,
         _pCandidateListUIPresenter ? 1 : 0);
 
-    if (_pComposition == pComposition)
+    // 不是当前这份组字 (焦点丢失时已经摘掉, 或已经换成新的). 不要拆现在的组字和候选.
+    if (_pComposition != pComposition)
     {
-        _pComposition->Release();
-        _pComposition = nullptr;
+        DIME_DEBUG_LOG(L"branch=ignoreNotCurrent");
+        return S_OK;
     }
+
+    _pComposition->Release();
+    _pComposition = nullptr;
 
     ITfContext* pContext = _pContext;
     if (pContext)
@@ -154,29 +158,84 @@ HRESULT CDIME::_AddComposingAndChar(TfEditCookie ec, _In_ ITfContext *pContext, 
 //
 //----------------------------------------------------------------------------
 
-HRESULT CDIME::_AddCharAndFinalize(TfEditCookie ec, _In_ ITfContext *pContext, _In_ CStringRange *pstrAddString)
+HRESULT CDIME::_AddCharAndFinalize(TfEditCookie ec, _In_ ITfContext *pContext, _In_ CStringRange *pstrAddString, BOOL appendAtEnd)
 {
-    HRESULT hr = E_FAIL;
-
-    ULONG fetched = 0;
-    TF_SELECTION tfSelection;
-
-    if ((hr = pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &tfSelection, &fetched)) != S_OK || fetched != 1)
-        return hr;
-
-    // we use SetText here instead of InsertTextAtSelection because we've already started a composition
-    // we don't want to the app to adjust the insertion point inside our composition
-    hr = tfSelection.range->SetText(ec, 0, pstrAddString->Get(), (LONG)pstrAddString->GetLength());
-    if (hr == S_OK)
+    if (pContext == nullptr || pstrAddString == nullptr || pstrAddString->Get() == nullptr ||
+        pstrAddString->GetLength() == 0)
     {
-        // update the selection, we'll make it an insertion point just past
-        // the inserted text.
-        tfSelection.range->Collapse(ec, TF_ANCHOR_END);
-        pContext->SetSelection(ec, 1, &tfSelection);
+        return E_FAIL;
     }
 
-    tfSelection.range->Release();
+    const WCHAR* pText = pstrAddString->Get();
+    LONG cch = (LONG)pstrAddString->GetLength();
 
+    // 先写组字范围. Windows Terminal / conhost 只在组字结束时收下这段文字;
+    // 写到选区上会被丢掉, 而按键已经吃掉, 命令行就一直是空的.
+    if (_pComposition != nullptr)
+    {
+        ITfRange* pRange = nullptr;
+        if (SUCCEEDED(_pComposition->GetRange(&pRange)) && pRange != nullptr)
+        {
+            // 默认整段替换. 有选区时组字范围盖着选中的字, 先缩到末尾会把那些字留在前面.
+            // appendAtEnd 只在已经写过一段、还要再接上时使用: 候选后面的标点, 短语联想.
+            // 空组字缩到末尾没有变化, 终端仍从组字范围取字.
+            if (appendAtEnd)
+            {
+                pRange->Collapse(ec, TF_ANCHOR_END);
+            }
+            HRESULT hr = pRange->SetText(ec, 0, pText, cch);
+            if (hr == S_OK)
+            {
+                pRange->Collapse(ec, TF_ANCHOR_END);
+                TF_SELECTION sel = {};
+                sel.range = pRange;
+                sel.style.ase = TF_AE_NONE;
+                sel.style.fInterimChar = FALSE;
+                pContext->SetSelection(ec, 1, &sel);
+                pRange->Release();
+                return S_OK;
+            }
+            DIME_DEBUG_LOG(L"composition SetText hr=0x%08X", hr);
+            pRange->Release();
+        }
+    }
+
+    ULONG fetched = 0;
+    TF_SELECTION tfSelection = {};
+    HRESULT hr = pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &tfSelection, &fetched);
+    if (hr == S_OK && fetched == 1 && tfSelection.range != nullptr)
+    {
+        hr = tfSelection.range->SetText(ec, 0, pText, cch);
+        if (hr == S_OK)
+        {
+            tfSelection.range->Collapse(ec, TF_ANCHOR_END);
+            pContext->SetSelection(ec, 1, &tfSelection);
+            tfSelection.range->Release();
+            return S_OK;
+        }
+        DIME_DEBUG_LOG(L"selection SetText hr=0x%08X", hr);
+        tfSelection.range->Release();
+    }
+
+    // 选区不可写时, 直接在插入点插入. 仅当前面两次都没写上才走这里, 避免写两遍.
+    ITfInsertAtSelection* pias = nullptr;
+    hr = pContext->QueryInterface(IID_ITfInsertAtSelection, (void**)&pias);
+    if (FAILED(hr) || pias == nullptr)
+    {
+        return FAILED(hr) ? hr : E_FAIL;
+    }
+
+    ITfRange* rangeInsert = nullptr;
+    hr = pias->InsertTextAtSelection(ec, 0, pText, cch, &rangeInsert);
+    pias->Release();
+    if (rangeInsert != nullptr)
+    {
+        rangeInsert->Release();
+    }
+    if (FAILED(hr))
+    {
+        DIME_DEBUG_LOG(L"InsertTextAtSelection hr=0x%08X", hr);
+    }
     return hr;
 }
 
@@ -255,9 +314,12 @@ HRESULT CDIME::_SetInputString(TfEditCookie ec, _In_ ITfContext *pContext, _Out_
         }
         pRange = pRangeInsert;
     }
-    if (pRange != nullptr)
+    if (pRange != nullptr &&
+        SUCCEEDED(pRange->SetText(ec, 0, pstrAddString->Get(), (LONG)pstrAddString->GetLength())))
     {
-        pRange->SetText(ec, 0, pstrAddString->Get(), (LONG)pstrAddString->GetLength());
+        // 这段文字是输入法写进文档的临时文本, 取消组字时才允许清掉.
+        // 写入失败不能置标志, 否则取消会清掉一段并没有临时文本的范围.
+        _wroteCompositionText = TRUE;
     }
 
     _SetCompositionLanguage(ec, pContext);
@@ -343,17 +405,23 @@ HRESULT CDIME::_RemoveDummyCompositionForComposing(TfEditCookie ec, _In_ ITfComp
     HRESULT hr = S_OK;
 
     ITfRange* pRange = nullptr;
-    
-    if (pComposition)
+
+    // 组字范围在切窗口后可能滑开, 盖住光标旁或选区里已有的字.
+    // 那些字不是输入法写的, 清空范围会把它们删掉. 只抹临时文本.
+    if (!_wroteCompositionText || !pComposition)
     {
-        hr = pComposition->GetRange(&pRange);
-        if (SUCCEEDED(hr))
-        {
-            pRange->SetText(ec, 0, nullptr, 0);
-            pRange->Release();
-        }
+        _wroteCompositionText = FALSE;
+        return S_OK;
     }
 
+    hr = pComposition->GetRange(&pRange);
+    if (SUCCEEDED(hr) && pRange != nullptr)
+    {
+        pRange->SetText(ec, 0, nullptr, 0);
+        pRange->Release();
+    }
+
+    _wroteCompositionText = FALSE;
     return hr;
 }
 

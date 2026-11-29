@@ -324,7 +324,7 @@ HRESULT CDIME::_HandlePhraseFinalize(TfEditCookie ec, _In_ ITfContext *pContext)
 
     if (phraseLen)
     {
-        if ((hr = _AddCharAndFinalize(ec, pContext, &phraseString)) != S_OK)
+        if ((hr = _AddCharAndFinalize(ec, pContext, &phraseString, TRUE)) != S_OK)
         {
             return hr;
         }

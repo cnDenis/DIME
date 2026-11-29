@@ -120,6 +120,13 @@ BOOL CDIME::_IsKeyEaten(_In_ ITfContext *pContext, UINT codeIn, _Out_ UINT *pCod
         *pwch = wch;
     }
 
+    // ToUnicode 在 Ctrl 按下时把 A-Z 翻成 U+0001..U+001A. 那是快捷键, 不是编码.
+    // 只认字母键, 避免误伤回车/Tab/退格/Esc (它们的字符也落在控制符区间).
+    if (codeIn >= 'A' && codeIn <= 'Z' && wch >= 1 && wch <= 26)
+    {
+        return isTouchKeyboardSpecialKeys;
+    }
+
     //
     // Get composition engine
     //
@@ -140,6 +147,12 @@ BOOL CDIME::_IsKeyEaten(_In_ ITfContext *pContext, UINT codeIn, _Out_ UINT *pCod
         {
             return TRUE;
         }
+    }
+
+    // 全角/中文标点只转换真正的输入. Ctrl/Alt 组合 (如 Ctrl+逗号) 继续交给程序.
+    if (Global::IsCommandModifierDown())
+    {
+        return isTouchKeyboardSpecialKeys;
     }
 
     // 小键盘 + - * / . 始终按英文半角输出, 不走中文标点 / 全角转换.

@@ -77,6 +77,8 @@ STDAPI CDIME::OnKillThreadFocus()
     }
 
     _isThreadFocused = FALSE;
+    // 切窗口时线程失焦. 组字留在旧范围上, 回来输入会多删或少删已有的字.
+    _AbandonCompositionForFocusLoss();
     if (_pStatusWindow)
     {
         _RefreshStatusWindow();

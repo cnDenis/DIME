@@ -28,16 +28,26 @@
 
 BOOL CDIME::_IsRangeCovered(TfEditCookie ec, _In_ ITfRange *pRangeTest, _In_ ITfRange *pRangeCover)
 {
-    LONG lResult = 0;;
+    LONG lResult = 0;
 
-    if (FAILED(pRangeCover->CompareStart(ec, pRangeTest, TF_ANCHOR_START, &lResult)) 
-        || (lResult > 0))
+    // 控制台 (Windows Terminal / conhost) 的范围经常无法互比, 失败不等于光标已经离开.
+    // 只有比较成功且选区明确落在组字外面, 才当成脱节.
+    HRESULT hr = pRangeCover->CompareStart(ec, pRangeTest, TF_ANCHOR_START, &lResult);
+    if (FAILED(hr))
+    {
+        return TRUE;
+    }
+    if (lResult > 0)
     {
         return FALSE;
     }
 
-    if (FAILED(pRangeCover->CompareEnd(ec, pRangeTest, TF_ANCHOR_END, &lResult)) 
-        || (lResult < 0))
+    hr = pRangeCover->CompareEnd(ec, pRangeTest, TF_ANCHOR_END, &lResult);
+    if (FAILED(hr))
+    {
+        return TRUE;
+    }
+    if (lResult < 0)
     {
         return FALSE;
     }
@@ -196,14 +206,19 @@ HRESULT CDIME::_HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContex
         _StartCompositionAt(ec, pContext);
     }
 
-    // first, test where a keystroke would go in the document if we did an insert
-    if (pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &tfSelection, &fetched) != S_OK || fetched != 1)
+    // 终端切窗格后 GetSelection 会暂时失败. 键已经在 OnKeyDown 里被吃掉,
+    // 这里再返回的话命令行既收不到键, 也没有组字.
+    tfSelection.range = nullptr;
+    BOOL hasSelection = (pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &tfSelection, &fetched) == S_OK &&
+        fetched == 1 && tfSelection.range != nullptr);
+    if (!hasSelection)
     {
-        return S_FALSE;
+        tfSelection.range = nullptr;
+        DIME_DEBUG_LOG(L"GetSelection failed, keep key in composition");
     }
 
     // is the insertion point covered by a composition?
-    if (_pComposition && SUCCEEDED(_pComposition->GetRange(&pRangeComposition)))
+    if (hasSelection && _pComposition && SUCCEEDED(_pComposition->GetRange(&pRangeComposition)))
     {
         isCovered = _IsRangeCovered(ec, tfSelection.range, pRangeComposition);
 
@@ -211,7 +226,9 @@ HRESULT CDIME::_HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContex
 
         if (!isCovered)
         {
-            goto Exit;
+            // 旧组字已经对不上当前光标或选区. 丢掉它, 不删文档里的字, 再在当前位置重开.
+            _DiscardStaleComposition(ec, pContext);
+            _StartCompositionAt(ec, pContext);
         }
     }
 
@@ -323,9 +340,12 @@ HRESULT CDIME::_HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContex
 
             CStringRange semicolonString;
             semicolonString.Set(&outCh, 1);
-            HRESULT hr = _AddCharAndFinalize(ec, pContext, &semicolonString);
+            HRESULT hr = _AddCharAndFinalize(ec, pContext, &semicolonString, FALSE);
             _HandleComplete(ec, pContext);
-            tfSelection.range->Release();
+            if (tfSelection.range != nullptr)
+            {
+                tfSelection.range->Release();
+            }
             return hr;
         }
 
@@ -367,7 +387,10 @@ HRESULT CDIME::_HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContex
     _HandleCompositionInputWorker(pCompositionProcessorEngine, ec, pContext);
 
 Exit:
-    tfSelection.range->Release();
+    if (tfSelection.range != nullptr)
+    {
+        tfSelection.range->Release();
+    }
     return S_OK;
 }
 
@@ -425,7 +448,7 @@ HRESULT CDIME::_HandleCompositionInputWorker(_In_ CCompositionProcessorEngine *p
             {
                 return S_OK;
             }
-            hr = _AddCharAndFinalize(ec, pContext, &pLI->_ItemString);
+            hr = _AddCharAndFinalize(ec, pContext, &pLI->_ItemString, FALSE);
             if (SUCCEEDED(hr))
             {
                 // _HandleCancel clears composition range and erases the text just committed.
@@ -657,7 +680,7 @@ HRESULT CDIME::_HandleCompositionFinalizeRaw(TfEditCookie ec, _In_ ITfContext *p
                     copyLen * sizeof(WCHAR));
                 CStringRange raw;
                 raw.Set(rawBuf, copyLen + 1);
-                _AddCharAndFinalize(ec, pContext, &raw);
+                _AddCharAndFinalize(ec, pContext, &raw, FALSE);
             }
             else if (hasPrefixZ)
             {
@@ -665,13 +688,13 @@ HRESULT CDIME::_HandleCompositionFinalizeRaw(TfEditCookie ec, _In_ ITfContext *p
                 WCHAR z = L'z';
                 CStringRange raw;
                 raw.Set(&z, 1);
-                _AddCharAndFinalize(ec, pContext, &raw);
+                _AddCharAndFinalize(ec, pContext, &raw, FALSE);
             }
             else if (len > 0 && _pCompositionProcessorEngine->GetKeystrokeBuffer())
             {
                 CStringRange raw;
                 raw.Set(_pCompositionProcessorEngine->GetKeystrokeBuffer()->Get(), len);
-                _AddCharAndFinalize(ec, pContext, &raw);
+                _AddCharAndFinalize(ec, pContext, &raw, FALSE);
             }
         }
     }
@@ -694,7 +717,7 @@ HRESULT CDIME::_HandleCompositionFinalize(TfEditCookie ec, _In_ ITfContext *pCon
         {
             CStringRange engString;
             engString.Set(_pCompositionProcessorEngine->GetKeystrokeBuffer()->Get(), engLen);
-            hr = _AddCharAndFinalize(ec, pContext, &engString);
+            hr = _AddCharAndFinalize(ec, pContext, &engString, FALSE);
         }
 
         _HandleComplete(ec, pContext);
@@ -718,7 +741,7 @@ HRESULT CDIME::_HandleCompositionFinalize(TfEditCookie ec, _In_ ITfContext *pCon
             {
                 return S_OK;
             }
-            hr = _AddCharAndFinalize(ec, pContext, &candidateString);
+            hr = _AddCharAndFinalize(ec, pContext, &candidateString, FALSE);
             if (FAILED(hr))
             {
                 return hr;
@@ -893,6 +916,8 @@ HRESULT CDIME::_HandleCompositionBackspace(TfEditCookie ec, _In_ ITfContext *pCo
 
         if (!isCovered)
         {
+            // 退格落在旧组字外面: 结束旧组字, 不要去删组字范围里已有的字.
+            _DiscardStaleComposition(ec, pContext);
             goto Exit;
         }
     }
@@ -1004,6 +1029,8 @@ Exit:
 HRESULT CDIME::_HandleCompositionPunctuation(TfEditCookie ec, _In_ ITfContext *pContext, WCHAR wch)
 {
     HRESULT hr = S_OK;
+    // 先写上了候选才把标点接到后面. 没有候选时标点本身要替换选区.
+    BOOL appendPunctuation = FALSE;
 
     // Commit the selected candidate first (if any), then the punctuation.
     // Must finalize rather than only compose: _HandleCancel clears the
@@ -1020,11 +1047,12 @@ HRESULT CDIME::_HandleCompositionPunctuation(TfEditCookie ec, _In_ ITfContext *p
 
         if (candidateLen)
         {
-            hr = _AddCharAndFinalize(ec, pContext, &candidateString);
+            hr = _AddCharAndFinalize(ec, pContext, &candidateString, FALSE);
             if (FAILED(hr))
             {
                 return hr;
             }
+            appendPunctuation = TRUE;
         }
     }
     //
@@ -1042,7 +1070,7 @@ HRESULT CDIME::_HandleCompositionPunctuation(TfEditCookie ec, _In_ ITfContext *p
     punctuationString.Set(&punctuation, 1);
 
     // Finalize character
-    hr = _AddCharAndFinalize(ec, pContext, &punctuationString);
+    hr = _AddCharAndFinalize(ec, pContext, &punctuationString, appendPunctuation);
     if (FAILED(hr))
     {
         return hr;
@@ -1069,7 +1097,7 @@ HRESULT CDIME::_HandleCompositionDoubleSingleByte(TfEditCookie ec, _In_ ITfConte
     fullWidthString.Set(&fullWidth, 1);
 
     // Finalize character
-    hr = _AddCharAndFinalize(ec, pContext, &fullWidthString);
+    hr = _AddCharAndFinalize(ec, pContext, &fullWidthString, FALSE);
     if (FAILED(hr))
     {
         return hr;
