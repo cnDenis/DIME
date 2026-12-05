@@ -71,6 +71,8 @@ public:
     void SetDoubleSingleByte(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId, BOOL isFullWidth);
     void SetPunctuation(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId, BOOL isChinesePunctuation);
     void SetOnlyCommon(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId, BOOL isOnlyCommon);
+    // 英文态下用户承诺的全半角/标点. 快照无效时返回 FALSE.
+    BOOL GetImeModeSnapshot(_Out_ BOOL* isFullWidth, _Out_ BOOL* isChinesePunctuation) const;
 
     // Persisted candidate-engine options surfaced in the config dialog.
     void SetWildcard(BOOL v);
@@ -149,7 +151,15 @@ public:
     // Characters are collected literally (no dictionary lookup) and committed
     // only when Enter is pressed.
     BOOL IsEnglishInput() { return _isEnglishInput; }
-    void SetEnglishInput(BOOL v) { _isEnglishInput = v; }
+    void SetEnglishInput(BOOL v)
+    {
+        _isEnglishInput = (v ? TRUE : FALSE);
+        if (_isEnglishInput)
+        {
+            // 拼音和英文互斥. 进入英文时清掉拼音态和前缀 z.
+            SetPinyinInput(FALSE);
+        }
+    }
 
     // 码表 CMD:* 命令: 结果串是否为指定命令 (精确匹配).
     static BOOL IsCmdCandidate(_In_ const CStringRange *pItem, _In_z_ LPCWSTR cmdLiteral);
@@ -229,13 +239,15 @@ private:
     void PrivateCompartmentsUpdated(_In_ ITfThreadMgr *pThreadMgr);
     void KeyboardOpenCompartmentUpdated(_In_ ITfThreadMgr *pThreadMgr);
     void SyncInputModeLayoutForKeyboardOpen(_In_ ITfThreadMgr *pThreadMgr, BOOL isOpen);
+    void _EnsureImeModeSnapshotFromRegistry();
 
     
     BOOL SetupDictionaryFile();
     CFile* GetDictionaryFile();
-    BOOL _LoadDictionary(_In_ LPCWSTR pwszDicName, _In_ LPCWSTR pwszDir, size_t dirLen, _Out_ CFileMapping** ppFile, _Out_ CTableDictionaryEngine** ppEngine);
+    // pfTransient: 返回 FALSE 时, TRUE 表示暂时读不出 (占用, 超时), 调用方不要据此改注册表.
+    BOOL _LoadDictionary(_In_ LPCWSTR pwszDicName, _In_ LPCWSTR pwszDir, size_t dirLen, _Out_ CFileMapping** ppFile, _Out_ CTableDictionaryEngine** ppEngine, _Out_opt_ BOOL* pfTransient = nullptr);
     void _UnloadMainDictionary();
-    BOOL _LoadMainDictionaryFromStem(_In_z_ LPCWSTR stem, _In_ LPCWSTR pwszDir, size_t dirLen);
+    BOOL _LoadMainDictionaryFromStem(_In_z_ LPCWSTR stem, _In_ LPCWSTR pwszDir, size_t dirLen, _Out_ CFileMapping** ppFile, _Out_ CTableDictionaryEngine** ppEngine, _Out_opt_ BOOL* pfTransient = nullptr);
     static BOOL _IsValidDictionaryStem(_In_z_ LPCWSTR name);
     static BOOL _ReplaceExtensionWithBin(_Inout_ WCHAR* pwszPath);
     BOOL _TryLoadBinary(_In_ LPCWSTR pwszBinPath, _Out_ CFileMapping** ppFile, _Out_ CTableDictionaryEngine** ppEngine);
@@ -243,8 +255,9 @@ private:
     BOOL _IsKeystrokeBufferPureDigits() const;
     void _AppendPinyinDigitFormCandidates(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList);
 
-    // 将 CMD:DATE/TIME/NOW/WEEK/UUID/RAND/ASDF/QWER 展开为具体字符串; CMD:ENG 保留原样供上屏拦截.
-    void _ExpandCmdCandidates(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList);
+    // 将整码命中的 CMD:DATE/TIME/NOW/WEEK/UUID/RAND/ASDF/QWER 展开为具体字符串; CMD:ENG 保留原样供上屏拦截.
+    // onlyFullCode: 剩余编码非空的 CMD:* 直接丢掉 (前缀或通配), 不展开也不露出字面量.
+    void _ExpandCmdCandidates(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList, BOOL onlyFullCode);
     BOOL _StoreCmdCandidateString(_In_z_ LPCWSTR text, _Out_ CStringRange *pOut);
     void _AppendCmdDateCandidates(_Inout_ CDIMEArray<CCandidateListItem> *pOut, const SYSTEMTIME& st);
     void _AppendCmdTimeCandidates(_Inout_ CDIMEArray<CCandidateListItem> *pOut, const SYSTEMTIME& st);
@@ -356,6 +369,7 @@ private:
     BOOL _imeModeSnapshotValid;
     BOOL _imeModeSnapshotFullWidth;
     BOOL _imeModeSnapshotChinesePunctuation;
+    BOOL _restoringImeModeSnapshot; // 快照恢复写 compartment 时跳过 _SaveSettings
 
     CFileMapping* _pDictionaryFile;
     CFileMapping* _pPinyinDictionaryFile;

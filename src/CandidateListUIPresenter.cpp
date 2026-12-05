@@ -1149,8 +1149,15 @@ void CCandidateListUIPresenter::SetPageIndexWithScrollInfo(_In_ CDIMEArray<CCand
     {
         return;
     }
-    UINT candCntInPage = _pIndexRange->Count();
-    UINT bufferSize = pCandidateList->Count() / candCntInPage + 1;
+    // 页数向上取整. 候选数恰为页大小整数倍时不能多出一个空页, 否则末页按 '=' 会把高亮钳到末项.
+    // 空列表仍保留一页 {0}, 供只有编码行的窗口使用.
+    if (!_pIndexRange || _pIndexRange->Count() <= 0)
+    {
+        return;
+    }
+    UINT candCntInPage = static_cast<UINT>(_pIndexRange->Count());
+    UINT count = pCandidateList->Count();
+    UINT bufferSize = (count == 0) ? 1 : (count + candCntInPage - 1) / candCntInPage;
     UINT* puPageIndex = new (std::nothrow) UINT[ bufferSize ];
     if (puPageIndex != nullptr)
     {
@@ -1162,7 +1169,7 @@ void CCandidateListUIPresenter::SetPageIndexWithScrollInfo(_In_ CDIMEArray<CCand
         _pCandidateWnd->_SetPageIndex(puPageIndex, bufferSize);
         delete [] puPageIndex;
     }
-    _pCandidateWnd->_SetScrollInfo(pCandidateList->Count(), candCntInPage);  // nMax:range of max, nPage:number of items in page
+    _pCandidateWnd->_SetScrollInfo(count, candCntInPage);  // nMax:range of max, nPage:number of items in page
 
 }
 //+---------------------------------------------------------------------------
@@ -1334,7 +1341,8 @@ BOOL CCandidateListUIPresenter::_ExpandCandidateListIfNeeded()
 
     if (selection < candidateList.Count())
     {
-        _pCandidateWnd->_SetSelection(static_cast<int>(selection), FALSE);
+        // 只恢复下标. 带校验的重载会重排页表, 候选数够多时又多出一个空页.
+        _pCandidateWnd->_SetSelection(static_cast<int>(selection));
     }
 
     return TRUE;
@@ -1561,16 +1569,20 @@ HRESULT CCandidateListUIPresenter::OnSetThreadFocus()
     }
 
     DWORD_PTR keyLen = pEngine->GetVirtualKeyLength();
-    if (keyLen == 0)
+    // 临时拼音/英文允许缓冲为空, 只显示标题行. 切走时窗口已被隐藏, 切回仍要恢复.
+    BOOL keepEmptyMode = (keyLen == 0) && (pEngine->IsPinyinInput() || pEngine->IsEnglishInput());
+    if (keyLen == 0 && !keepEmptyMode)
     {
         return S_OK;
     }
 
     CDIMEArray<CCandidateListItem> candidateList;
-    pEngine->GetCandidateList(&candidateList, TRUE, FALSE);
-
     CStringRange keystroke;
-    keystroke.Set(pEngine->GetKeystrokeBuffer()->Get(), keyLen);
+    if (keyLen > 0)
+    {
+        pEngine->GetCandidateList(&candidateList, TRUE, FALSE);
+        keystroke.Set(pEngine->GetKeystrokeBuffer()->Get(), keyLen);
+    }
 
     _RefreshCandidateContent(
         &keystroke,

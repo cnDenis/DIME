@@ -764,15 +764,33 @@ static void _InitStates(_In_ DlgState* pState)
     CCompositionProcessorEngine* eng = p->GetCompositionProcessorEngine();
 
     // --- Input mode ---
-    // Prefer live compartments when activated; otherwise read the registry
-    // (ITfFnConfigure CoCreates an unactivated CDIME from Settings).
+    // 中文态读 live compartment. 英文态读快照 (没有则读注册表), 避免把临时覆盖当成用户选择.
+    // 未激活实例 (dime_config.exe) 只读注册表.
     BOOL fullWidth = FALSE, punctCN = TRUE, onlyCommon = FALSE;
     BOOL digitEnPunct = TRUE, emptyCodeFull = TRUE;
     if (tm != nullptr)
     {
-        _GetCompartmentBool(tm, id, Global::DIMEGuidCompartmentDoubleSingleByte, fullWidth);
-        _GetCompartmentBool(tm, id, Global::DIMEGuidCompartmentPunctuation, punctCN);
+        BOOL isOpen = TRUE;
+        _GetCompartmentBool(tm, id, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, isOpen);
         _GetCompartmentBool(tm, id, Global::DIMEGuidCompartmentOnlyCommon, onlyCommon);
+        // 英文态 compartment 被强制成半角+英文标点. 面板显示快照 (没有则读注册表).
+        BOOL loadedMode = FALSE;
+        if (!isOpen && eng != nullptr)
+        {
+            loadedMode = eng->GetImeModeSnapshot(&fullWidth, &punctCN);
+        }
+        if (!loadedMode && !isOpen)
+        {
+            DWORD dw = 0;
+            if (_RegGetDWORD(L"DoubleSingleByte", 0, dw)) fullWidth = (dw != 0);
+            if (_RegGetDWORD(L"Punctuation", 1, dw)) punctCN = (dw != 0);
+            loadedMode = TRUE;
+        }
+        if (!loadedMode)
+        {
+            _GetCompartmentBool(tm, id, Global::DIMEGuidCompartmentDoubleSingleByte, fullWidth);
+            _GetCompartmentBool(tm, id, Global::DIMEGuidCompartmentPunctuation, punctCN);
+        }
     }
     else
     {
@@ -827,7 +845,19 @@ static void _InitStates(_In_ DlgState* pState)
     }
 
     // --- Interface (status bar, opacity, page size, font) ---
-    BOOL hidden = (p->_GetStatusWindow() != nullptr) ? p->_GetStatusWindow()->_IsHiddenByUser() : FALSE;
+    BOOL hidden = FALSE;
+    if (p->_GetStatusWindow() != nullptr)
+    {
+        hidden = p->_GetStatusWindow()->_IsHiddenByUser();
+    }
+    else
+    {
+        DWORD dwHidden = 0;
+        if (_RegGetDWORD(L"StatusWindowHidden", 0, dwHidden))
+        {
+            hidden = (dwHidden != 0);
+        }
+    }
     CheckDlgButton(pState->hwndPanels[1], IDC_CHK_SHOWSTATUS, hidden ? BST_UNCHECKED : BST_CHECKED);
 
     {
@@ -1052,6 +1082,7 @@ static void _OnSettingChanged(_In_ DlgState* pState)
     else
     {
         _RegSetDWORD(L"StatusWindowOpacity", (DWORD)opacityPct);
+        _RegSetDWORD(L"StatusWindowHidden", showStatus ? 0 : 1);
     }
     CCompositionProcessorEngine::SetSyncSettingsOnFocusEnabled(syncOnFocus);
 
@@ -1153,7 +1184,7 @@ static void _CreateControls(_In_ HWND hWnd, _In_ DlgState* pState)
         _Sx(16, dpi), _Sx(328, dpi), pw - _Sx(32, dpi), _Sx(24, dpi), IDC_CHK_EMPTY_CODE_FULL, pState->hFont);
     _CreateCtrl(panel, L"BUTTON", L"数字后 , . 使用英文标点", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
         _Sx(16, dpi), _Sx(360, dpi), pw - _Sx(32, dpi), _Sx(24, dpi), IDC_CHK_DIGIT_EN_PUNCT, pState->hFont);
-    _CreateCtrl(panel, L"BUTTON", L"全局同步输入模式", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+    _CreateCtrl(panel, L"BUTTON", L"全局同步设置", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
         _Sx(16, dpi), _Sx(392, dpi), pw - _Sx(32, dpi), _Sx(24, dpi), IDC_CHK_SYNC_SETTINGS, pState->hFont);
 
     // --- Interface panel ---

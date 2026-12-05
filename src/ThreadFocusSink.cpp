@@ -65,13 +65,10 @@ STDAPI CDIME::OnKillThreadFocus()
             if (_pDocMgrLastFocused)
             {
                 _pDocMgrLastFocused->Release();
-				_pDocMgrLastFocused = nullptr;
+                _pDocMgrLastFocused = nullptr;
             }
+            // GetDocumentMgr 已交出一份引用, 直接转给成员, 不要再 AddRef.
             _pDocMgrLastFocused = pCandidateListDocumentMgr;
-            if (_pDocMgrLastFocused)
-            {
-                _pDocMgrLastFocused->AddRef();
-            }
         }
         _pCandidateListUIPresenter->OnKillThreadFocus();
     }
@@ -97,6 +94,7 @@ BOOL CDIME::_InitThreadFocusSink()
 
     if (FAILED(pSource->AdviseSink(IID_ITfThreadFocusSink, (ITfThreadFocusSink *)this, &_dwThreadFocusSinkCookie)))
     {
+        _dwThreadFocusSinkCookie = TF_INVALID_COOKIE;
         pSource->Release();
         return FALSE;
     }
@@ -110,16 +108,16 @@ void CDIME::_UninitThreadFocusSink()
 {
     ITfSource* pSource = nullptr;
 
-    if (FAILED(_pThreadMgr->QueryInterface(IID_ITfSource, (void **)&pSource)))
+    if (_dwThreadFocusSinkCookie == TF_INVALID_COOKIE || _pThreadMgr == nullptr)
     {
         return;
     }
 
-    if (FAILED(pSource->UnadviseSink(_dwThreadFocusSinkCookie)))
+    if (SUCCEEDED(_pThreadMgr->QueryInterface(IID_ITfSource, (void **)&pSource)))
     {
+        pSource->UnadviseSink(_dwThreadFocusSinkCookie);
         pSource->Release();
-        return;
     }
 
-    pSource->Release();
+    _dwThreadFocusSinkCookie = TF_INVALID_COOKIE;
 }

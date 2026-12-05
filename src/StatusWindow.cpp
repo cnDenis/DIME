@@ -29,6 +29,7 @@ CStatusWindow::CStatusWindow(_In_ STATUSWNDCALLBACK pfnCallback, _In_ void *pv)
       _gap(3),
       _radius(5),
       _hoverItem(-1),
+      _trackingMouse(FALSE),
       _isDragging(FALSE),
       _hDimeIcon(nullptr),
       _hFullWidthOn(nullptr),
@@ -262,24 +263,29 @@ BOOL CStatusWindow::_IsOnAnyMonitor(int x, int y, int w, int h) const
 //
 //----------------------------------------------------------------------------
 
-void CStatusWindow::_LoadPosition(_Out_ int &x, _Out_ int &y)
+BOOL CStatusWindow::_LoadPosition(_Out_ int &x, _Out_ int &y)
 {
-    x = -1;
-    y = -1;
+    x = 0;
+    y = 0;
 
     CRegKey reg;
-    if (reg.Open(HKEY_CURRENT_USER, L"Software\\DIME") == ERROR_SUCCESS)
+    if (reg.Open(HKEY_CURRENT_USER, L"Software\\DIME") != ERROR_SUCCESS)
     {
-        DWORD dw = 0;
-        if (reg.QueryDWORDValue(L"StatusWindowX", dw) == ERROR_SUCCESS)
-        {
-            x = (int)dw;
-        }
-        if (reg.QueryDWORDValue(L"StatusWindowY", dw) == ERROR_SUCCESS)
-        {
-            y = (int)dw;
-        }
+        return FALSE;
     }
+
+    // 以 DWORD 保存再转回 int, 负坐标 (副屏在主屏左侧或上方) 的位模式可以往返.
+    DWORD dx = 0;
+    DWORD dy = 0;
+    if (reg.QueryDWORDValue(L"StatusWindowX", dx) != ERROR_SUCCESS ||
+        reg.QueryDWORDValue(L"StatusWindowY", dy) != ERROR_SUCCESS)
+    {
+        return FALSE;
+    }
+
+    x = (int)dx;
+    y = (int)dy;
+    return TRUE;
 }
 
 void CStatusWindow::_SavePosition()
@@ -410,12 +416,13 @@ void CStatusWindow::_RestorePosition()
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
 
-    int x = -1;
-    int y = -1;
-    _LoadPosition(x, y);
+    int x = 0;
+    int y = 0;
     _LoadHiddenState();
 
-    if (x < 0 || y < 0 || !_IsOnAnyMonitor(x, y, w, h))
+    // 没有存过位置, 或存下的矩形已经不在任何显示器上, 才回到主屏右下角.
+    // 负坐标是合法的副屏位置, 不能按 x < 0 丢掉.
+    if (!_LoadPosition(x, y) || !_IsOnAnyMonitor(x, y, w, h))
     {
         RECT wa = {0};
         SystemParametersInfo(SPI_GETWORKAREA, 0, &wa, 0);
@@ -455,7 +462,7 @@ int CStatusWindow::_HitTest(POINT pt) const
 
 void CStatusWindow::_DrawItem(_In_ HDC dcHandle, int item, _In_opt_ HICON hIcon, _In_opt_ LPCWSTR pszText, _In_ RECT *prc)
 {
-    if (item == _hoverItem && !_isDragging)
+    if (item == _hoverItem && !_isDragging && !_isGrayed)
     {
         HBRUSH hbr = CreateSolidBrush(RGB(0xDD, 0xE8, 0xF6));
         FillRect(dcHandle, prc, hbr);
@@ -484,8 +491,27 @@ void CStatusWindow::_DrawItem(_In_ HDC dcHandle, int item, _In_opt_ HICON hIcon,
     }
     else if (pszText != nullptr)
     {
+        // 与候选窗标题的常/全一致: 按图标边长建字, 不跟用户候选字号, 避免大字号被格子裁切.
+        LOGFONTW lf = {};
+        HFONT hCur = (HFONT)GetCurrentObject(dcHandle, OBJ_FONT);
+        if (hCur != nullptr)
+        {
+            GetObjectW(hCur, sizeof(lf), &lf);
+        }
+        lf.lfHeight = -_iconSize;
+        lf.lfWidth = 0;
+        HFONT hTag = CreateFontIndirectW(&lf);
+        HFONT hOld = hTag != nullptr ? (HFONT)SelectObject(dcHandle, hTag) : nullptr;
         RECT rcText = *prc;
         DrawText(dcHandle, pszText, 1, &rcText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (hOld != nullptr)
+        {
+            SelectObject(dcHandle, hOld);
+        }
+        if (hTag != nullptr)
+        {
+            DeleteObject(hTag);
+        }
     }
 }
 
@@ -666,6 +692,18 @@ void CStatusWindow::_OnMouseMove(POINT pt)
         return;
     }
 
+    if (!_trackingMouse)
+    {
+        TRACKMOUSEEVENT tme = {};
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE;
+        tme.hwndTrack = _GetWnd();
+        if (TrackMouseEvent(&tme))
+        {
+            _trackingMouse = TRUE;
+        }
+    }
+
     int hit = _HitTest(pt);
     if (hit != _hoverItem)
     {
@@ -683,10 +721,35 @@ void CStatusWindow::_OnMouseMove(POINT pt)
 //
 //----------------------------------------------------------------------------
 
+// 取矩形所在显示器的工作区. 用目标矩形 (夹取前) 选屏, 拖动才能跨到副屏.
+// SPI_GETWORKAREA 只返回主屏, 不能用来限制状态栏.
+static void WorkAreaFromRect(_In_ const RECT& rc, _Out_ RECT* work)
+{
+    work->left = 0;
+    work->top = 0;
+    work->right = 0;
+    work->bottom = 0;
+
+    HMONITOR monitor = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+    if (monitor != nullptr)
+    {
+        MONITORINFO info = {};
+        info.cbSize = sizeof(info);
+        if (GetMonitorInfo(monitor, &info))
+        {
+            *work = info.rcWork;
+            return;
+        }
+    }
+
+    SystemParametersInfo(SPI_GETWORKAREA, 0, work, 0);
+}
+
 void CStatusWindow::_SnapToEdges(_Inout_ int &x, _Inout_ int &y, int w, int h)
 {
     RECT wa = {0};
-    SystemParametersInfo(SPI_GETWORKAREA, 0, &wa, 0);
+    RECT rc = {x, y, x + w, y + h};
+    WorkAreaFromRect(rc, &wa);
     const int snap = 16;
 
     if (abs((y + h) - wa.bottom) <= snap)
@@ -717,15 +780,16 @@ void CStatusWindow::_SnapToEdges(_Inout_ int &x, _Inout_ int &y, int w, int h)
 //
 // CStatusWindow::_ClampToWorkArea
 //
-//  Force the top-left (x, y) to keep the whole window inside the work area,
-//  i.e. never overlapping the Windows taskbar.
+//  Force the top-left (x, y) to keep the whole window inside the work area
+//  of the monitor under that rectangle, never overlapping the taskbar.
 //
 //----------------------------------------------------------------------------
 
 void CStatusWindow::_ClampToWorkArea(_Inout_ int &x, _Inout_ int &y, int w, int h)
 {
     RECT wa = {0};
-    SystemParametersInfo(SPI_GETWORKAREA, 0, &wa, 0);
+    RECT rc = {x, y, x + w, y + h};
+    WorkAreaFromRect(rc, &wa);
 
     if (x + w > wa.right)
     {
@@ -862,6 +926,15 @@ LRESULT CALLBACK CStatusWindow::_WindowProcCallback(_In_ HWND wndHandle, UINT uM
         }
         return 0;
 
+    case WM_MOUSELEAVE:
+        _trackingMouse = FALSE;
+        if (_hoverItem != -1)
+        {
+            _hoverItem = -1;
+            _RepaintNow();
+        }
+        return 0;
+
     case WM_RBUTTONUP:
         {
             POINT point;
@@ -896,6 +969,11 @@ LRESULT CALLBACK CStatusWindow::_WindowProcCallback(_In_ HWND wndHandle, UINT uM
 
     case WM_POINTERACTIVATE:
         return PA_NOACTIVATE;
+
+    case WM_DIME_REFRESH_STATUS:
+    case WM_DIME_INSTALL_FOREHOOK:
+        DimeOnStatusHookMessage(_pv, uMsg);
+        return 0;
     }
 
     return DefWindowProc(wndHandle, uMsg, wParam, lParam);

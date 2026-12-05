@@ -156,15 +156,26 @@ BOOL CDIME::_IsKeyEaten(_In_ ITfContext *pContext, UINT codeIn, _Out_ UINT *pCod
     }
 
     // 小键盘 + - * / . 始终按英文半角输出, 不走中文标点 / 全角转换.
+    // IsVirtualKeyNeed 可能已填上 INVOKE. 这里决定放行, 必须清掉, 否则 OnTestKeyDown 仍会结束组字.
     if (codeIn == VK_ADD || codeIn == VK_SUBTRACT || codeIn == VK_MULTIPLY ||
         codeIn == VK_DIVIDE || codeIn == VK_DECIMAL)
     {
+        if (pKeyState)
+        {
+            pKeyState->Category = CATEGORY_NONE;
+            pKeyState->Function = FUNCTION_NONE;
+        }
         return isTouchKeyboardSpecialKeys;
     }
 
     // 数字后紧跟 , 或 . 时按英文半角输出 (可在管理面板关闭).
     if (pCompositionProcessorEngine->ShouldOutputEnglishCommaOrPeriod(wch))
     {
+        if (pKeyState)
+        {
+            pKeyState->Category = CATEGORY_NONE;
+            pKeyState->Function = FUNCTION_NONE;
+        }
         return isTouchKeyboardSpecialKeys;
     }
 
@@ -335,7 +346,8 @@ STDAPI CDIME::OnTestKeyDown(ITfContext *pContext, WPARAM wParam, LPARAM lParam, 
         _pCompositionProcessorEngine->UpdateLastKeyWasDigit(code, wch);
     }
 
-    if (KeystrokeState.Category == CATEGORY_INVOKE_COMPOSITION_EDIT_SESSION)
+    // 未被吃的键不会进 OnKeyDown, 只能在这里派发. 已被吃的键留给 OnKeyDown, 避免同一键做两次.
+    if (!*pIsEaten && KeystrokeState.Category == CATEGORY_INVOKE_COMPOSITION_EDIT_SESSION)
     {
         //
         // Invoke key handler edit session
@@ -381,8 +393,10 @@ STDAPI CDIME::OnKeyDown(ITfContext *pContext, WPARAM wParam, LPARAM lParam, BOOL
         //
         // Invoke key handler edit session
         //
-        if (code == VK_ESCAPE)
+        if (code == VK_ESCAPE ||
+            KeystrokeState.Category == CATEGORY_INVOKE_COMPOSITION_EDIT_SESSION)
         {
+            // 被吃的键只在这里派发. INVOKE 没有对应的处理器, 归到组字, 避免翻页键被吃掉却无动作.
             KeystrokeState.Category = CATEGORY_COMPOSING;
         }
 
@@ -396,12 +410,6 @@ STDAPI CDIME::OnKeyDown(ITfContext *pContext, WPARAM wParam, LPARAM lParam, BOOL
         {
             _InvokeKeyHandler(pContext, code, wch, (DWORD)lParam, KeystrokeState);
         }
-    }
-    else if (KeystrokeState.Category == CATEGORY_INVOKE_COMPOSITION_EDIT_SESSION)
-    {
-        // Invoke key handler edit session
-        KeystrokeState.Category = CATEGORY_COMPOSING;
-        _InvokeKeyHandler(pContext, code, wch, (DWORD)lParam, KeystrokeState);
     }
 
     return S_OK;
@@ -513,6 +521,11 @@ BOOL CDIME::_InitKeyEventSink()
 void CDIME::_UninitKeyEventSink()
 {
     ITfKeystrokeMgr* pKeystrokeMgr = nullptr;
+
+    if (_pThreadMgr == nullptr)
+    {
+        return;
+    }
 
     if (FAILED(_pThreadMgr->QueryInterface(IID_ITfKeystrokeMgr, (void **)&pKeystrokeMgr)))
     {

@@ -12,17 +12,56 @@
 #include "Compartment.h"
 #include "StatusWindow.h"
 #include "ConfigDialog.h"
+#include "DebugLog.h"
 
 #include <vector>
 #include <algorithm>
 
-// Per-process list of live CDIME instances and a single system-wide hook that
-// watches for foreground-window changes. Used to hide the floating status bar
-// whenever this process is NOT the foreground application (see _IsHostForeground
-// and _RefreshStatusWindow). Without this, every process that ever activated
-// the IME would keep its own bar on screen, piling up duplicates across apps.
+// 进程内已激活的 CDIME, 以及一个进程级前台窗口钩子.
+// 钩子回调只跑在装钩线程上, 这里只抄出各状态栏 HWND 再 PostMessage,
+// 由窗口所在线程自己刷新, 避免跨线程调用 CDIME.
+// 装钩线程反激活而其它实例还在时, 卸掉钩子并请那些线程重新装上.
 static std::vector<CDIME*> s_activeDIMEs;
 static HWINEVENTHOOK s_hForeHook = nullptr;
+static DWORD s_hookThreadId = 0;
+
+static const int kMaxStatusHwnds = 64;
+
+static int _CollectStatusHwnds(HWND* hwnds, int capacity)
+{
+    int count = 0;
+    for (CDIME* p : s_activeDIMEs)
+    {
+        if (count >= capacity)
+        {
+            break;
+        }
+        if (p == nullptr)
+        {
+            continue;
+        }
+        CStatusWindow* sw = p->_GetStatusWindow();
+        HWND hwnd = (sw != nullptr) ? sw->_GetWnd() : nullptr;
+        if (hwnd != nullptr)
+        {
+            hwnds[count++] = hwnd;
+        }
+    }
+    return count;
+}
+
+static void _PostToStatusWindows(UINT msg)
+{
+    HWND hwnds[kMaxStatusHwnds];
+    EnterCriticalSection(&Global::CS);
+    int count = _CollectStatusHwnds(hwnds, kMaxStatusHwnds);
+    LeaveCriticalSection(&Global::CS);
+
+    for (int i = 0; i < count; ++i)
+    {
+        PostMessage(hwnds[i], msg, 0, 0);
+    }
+}
 
 static void CALLBACK _ForegroundWinEventProc(
     HWINEVENTHOOK hHook,
@@ -33,21 +72,50 @@ static void CALLBACK _ForegroundWinEventProc(
     DWORD idEventThread,
     DWORD dwmsEventTime)
 {
+    hHook; hwnd; idObject; idChild; idEventThread; dwmsEventTime;
     if (event != EVENT_SYSTEM_FOREGROUND)
-        return;
-
-    // Snapshot under the lock, then refresh outside it to avoid reentrancy.
-    EnterCriticalSection(&Global::CS);
-    std::vector<CDIME*> snapshot = s_activeDIMEs;
-    LeaveCriticalSection(&Global::CS);
-
-    for (CDIME* p : snapshot)
     {
-        if (p != nullptr)
-            p->_RefreshStatusWindow();
+        return;
+    }
+
+    _PostToStatusWindows(WM_DIME_REFRESH_STATUS);
+}
+
+// 调用方已持有 Global::CS.
+static void _InstallForegroundHookLocked()
+{
+    if (s_hForeHook != nullptr || s_activeDIMEs.empty())
+    {
+        return;
+    }
+
+    s_hForeHook = SetWinEventHook(
+        EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+        nullptr, _ForegroundWinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+    s_hookThreadId = (s_hForeHook != nullptr) ? GetCurrentThreadId() : 0;
+}
+
+void DimeOnStatusHookMessage(void* textService, UINT uMsg)
+{
+    if (uMsg == WM_DIME_INSTALL_FOREHOOK)
+    {
+        EnterCriticalSection(&Global::CS);
+        BOOL wasNull = (s_hForeHook == nullptr);
+        _InstallForegroundHookLocked();
+        BOOL installed = wasNull && (s_hForeHook != nullptr);
+        LeaveCriticalSection(&Global::CS);
+        if (installed)
+        {
+            _PostToStatusWindows(WM_DIME_REFRESH_STATUS);
+        }
+        return;
+    }
+
+    if (uMsg == WM_DIME_REFRESH_STATUS && textService != nullptr)
+    {
+        reinterpret_cast<CDIME*>(textService)->_RefreshStatusWindow();
     }
 }
-#include "DebugLog.h"
 
 //+---------------------------------------------------------------------------
 //
@@ -268,7 +336,7 @@ BOOL CDIME::_IsHostForeground() const
 
 void CDIME::_RefreshStatusWindow()
 {
-    if (_pStatusWindow == nullptr)
+    if (_pStatusWindow == nullptr || _pThreadMgr == nullptr)
     {
         return;
     }
@@ -552,16 +620,10 @@ STDAPI CDIME::ActivateEx(ITfThreadMgr *pThreadMgr, TfClientId tfClientId, DWORD 
     _isThreadFocused = TRUE;
     _InitStatusWindow();
 
-    // Track this instance and install a (process-wide single) foreground hook
-    // so the bar hides when we are no longer the foreground application.
+    // 登记本实例. 进程里还没有前台钩子时, 由本线程装上.
     EnterCriticalSection(&Global::CS);
     s_activeDIMEs.push_back(this);
-    if (s_hForeHook == nullptr)
-    {
-        s_hForeHook = SetWinEventHook(
-            EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
-            nullptr, _ForegroundWinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
-    }
+    _InstallForegroundHookLocked();
     LeaveCriticalSection(&Global::CS);
 
     return S_OK;
@@ -579,8 +641,16 @@ ExitError:
 
 STDAPI CDIME::Deactivate()
 {
-    // Stop tracking this instance; tear down the foreground hook when the last
-    // one goes away.
+    // ActivateEx 失败时会自己调用一次. 宿主再调, 或对未激活对象调用, 直接返回.
+    if (_pThreadMgr == nullptr)
+    {
+        return S_OK;
+    }
+
+    // 从列表摘掉自己. 最后一个实例卸钩; 装钩线程先走而其它实例还在时,
+    // 卸钩并把重新装钩的请求投递给其余状态栏.
+    HWND rehomeHwnds[kMaxStatusHwnds];
+    int rehomeCount = 0;
     HWINEVENTHOOK hHookToUnhook = nullptr;
     EnterCriticalSection(&Global::CS);
     auto it = std::find(s_activeDIMEs.begin(), s_activeDIMEs.end(), this);
@@ -588,16 +658,29 @@ STDAPI CDIME::Deactivate()
     {
         s_activeDIMEs.erase(it);
     }
-    if (s_activeDIMEs.empty() && s_hForeHook != nullptr)
+    BOOL ownedHook = (s_hForeHook != nullptr && s_hookThreadId == GetCurrentThreadId());
+    if (s_hForeHook != nullptr && (s_activeDIMEs.empty() || ownedHook))
     {
         hHookToUnhook = s_hForeHook;
         s_hForeHook = nullptr;
+        s_hookThreadId = 0;
+        if (!s_activeDIMEs.empty())
+        {
+            rehomeCount = _CollectStatusHwnds(rehomeHwnds, kMaxStatusHwnds);
+        }
     }
     LeaveCriticalSection(&Global::CS);
     if (hHookToUnhook != nullptr)
     {
         UnhookWinEvent(hHookToUnhook);
     }
+    for (int i = 0; i < rehomeCount; ++i)
+    {
+        PostMessage(rehomeHwnds[i], WM_DIME_INSTALL_FOREHOOK, 0, 0);
+    }
+
+    // 先卸掉文本编辑 sink, 停用后不再收到 OnEndEdit, 并解开和 context 的引用环.
+    _InitTextEditSink(nullptr);
 
     _UninitStatusWindow();
 

@@ -174,7 +174,8 @@ LONG CRegKey::QueryStringValue(_In_opt_ LPCWSTR pwszValueName, _Out_writes_opt_(
         return E_INVALIDARG;
     }
 
-    pwszValueSize = (*pnChars)*sizeof(WCHAR);
+    ULONG cap = *pnChars;
+    pwszValueSize = cap * sizeof(WCHAR);
     *pnChars = 0;
 
     res = RegQueryValueEx(_keyHandle, pwszValueName, NULL, &dataType, (LPBYTE)pwszValue, &pwszValueSize);
@@ -187,7 +188,34 @@ LONG CRegKey::QueryStringValue(_In_opt_ LPCWSTR pwszValueName, _Out_writes_opt_(
         return ERROR_INVALID_DATA;
     }
 
-    *pnChars = pwszValueSize / sizeof(WCHAR);
+    ULONG nChars = pwszValueSize / sizeof(WCHAR);
+    // REG_SZ 可以不带终止符. 调用方按 C 字符串扫描, 这里按容量补上.
+    if (pwszValue != nullptr && cap > 0)
+    {
+        if (nChars > cap)
+        {
+            nChars = cap;
+        }
+        if (nChars == 0)
+        {
+            pwszValue[0] = L'\0';
+            nChars = 1;
+        }
+        else if (pwszValue[nChars - 1] != L'\0')
+        {
+            if (nChars < cap)
+            {
+                pwszValue[nChars] = L'\0';
+                nChars += 1;
+            }
+            else
+            {
+                pwszValue[cap - 1] = L'\0';
+                nChars = cap;
+            }
+        }
+    }
+    *pnChars = nChars;
 
     return ERROR_SUCCESS;
 }
@@ -219,16 +247,17 @@ LONG CRegKey::QueryDWORDValue(_In_opt_ LPCWSTR pwszValueName, _Out_ DWORD &dwVal
 {
     LONG res = 0;
     DWORD dataType = REG_NONE;
-    ULONG pwszValueSize = 0;
+    ULONG cb = sizeof(DWORD);
+    dwValue = 0;
 
-    pwszValueSize = sizeof(DWORD);
-    res = RegQueryValueEx(_keyHandle, pwszValueName, NULL, &dataType, (LPBYTE)(&dwValue), &pwszValueSize);
+    res = RegQueryValueEx(_keyHandle, pwszValueName, NULL, &dataType, (LPBYTE)(&dwValue), &cb);
     if (res != ERROR_SUCCESS)
     {
         return res;
     }
-    if (dataType != REG_DWORD)
+    if (dataType != REG_DWORD || cb != sizeof(DWORD))
     {
+        dwValue = 0;
         return ERROR_INVALID_DATA;
     }
 

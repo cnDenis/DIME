@@ -7,7 +7,6 @@
 #include "private.h"
 #include "TipCandidateList.h"
 #include "EnumTfCandidates.h"
-#include "TipCandidateString.h"
 
 HRESULT CTipCandidateList::CreateInstance(_Outptr_ ITfCandidateList **ppobj, size_t candStrReserveSize)
 {  
@@ -135,29 +134,14 @@ STDMETHODIMP CTipCandidateList::GetCandidate(ULONG nIndex, _Outptr_result_mayben
     {
         ITfCandidateString** ppCandStrCur = _tfCandStrList.GetAt(i);
         ULONG indexCur = 0;
-        if ((nullptr != ppCandStrCur) && (SUCCEEDED((*ppCandStrCur)->GetIndex(&indexCur))))
+        if ((nullptr != ppCandStrCur) && (*ppCandStrCur != nullptr) &&
+            SUCCEEDED((*ppCandStrCur)->GetIndex(&indexCur)) && (nIndex == indexCur))
         {
-            if (nIndex == indexCur)
-            {
-                BSTR bstr;
-                CTipCandidateString* pTipCandidateStrCur = (CTipCandidateString*)(*ppCandStrCur);
-                pTipCandidateStrCur->GetString(&bstr);
-
-                CTipCandidateString::CreateInstance(IID_ITfCandidateString, (void**)ppCandStr);
-
-                if (nullptr != (*ppCandStr))
-                {
-                    CTipCandidateString* pTipCandidateStr = (CTipCandidateString*)(*ppCandStr);
-                    pTipCandidateStr->SetString((LPCWSTR)bstr, SysStringLen(bstr));
-                }
-
-                SysFreeString(bstr);
-
-                break;
-            }
+            // 直接返回列表持有的对象. 复制文本会丢掉 Index, 且 GetString 失败时仍返回 S_OK.
+            return (*ppCandStrCur)->QueryInterface(IID_ITfCandidateString, (void**)ppCandStr);
         }
     }
-    return S_OK;
+    return E_FAIL;
 }
 
 STDMETHODIMP CTipCandidateList::GetCandidateNum(_Out_ ULONG *pnCnt)

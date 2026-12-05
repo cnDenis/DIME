@@ -14,7 +14,7 @@ static const WCHAR RegInfo_Key_InProSvr32[] = L"InProcServer32";
 static const WCHAR RegInfo_Key_ThreadModel[] = L"ThreadingModel";
 
 // Unicode escapes avoid mojibake when source encoding differs from compiler expectations.
-static const WCHAR TEXTSERVICE_DESC[] = L"\u8FEA\u94ED\u4e94\u7b14";
+static const WCHAR TEXTSERVICE_DESC[] = L"\u8FEA\u5F25\u4e94\u7b14";
 
 static const GUID SupportCategories[] = {
     GUID_TFCAT_TIP_KEYBOARD,
@@ -126,6 +126,10 @@ BOOL RegisterCategories()
     for each(GUID guid in SupportCategories)
     {
         hr = pCategoryMgr->RegisterCategory(Global::DIMECLSID, guid, Global::DIMECLSID);
+        if (FAILED(hr))
+        {
+            break;
+        }
     }
 
     pCategoryMgr->Release();

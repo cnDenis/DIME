@@ -37,7 +37,7 @@ CFile::~CFile()
         delete [] _pReadBuffer;
         _pReadBuffer = nullptr;
     }
-    if (_fileHandle)
+    if (_fileHandle && _fileHandle != INVALID_HANDLE_VALUE)
     {
         CloseHandle(_fileHandle);
         _fileHandle = nullptr;
@@ -69,16 +69,33 @@ BOOL CFile::CreateFile(_In_ PCWSTR pFileName, DWORD desiredAccess,
 
     StringCchCopyN(_pFileName, fullPathLen + 1, pFileName, fullPathLen);
 
+    if (_fileHandle && _fileHandle != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(_fileHandle);
+    }
+    _fileHandle = nullptr;
+    _fileSize = 0;
+
     _fileHandle = ::CreateFile(pFileName, desiredAccess, sharedMode,
         lpSecurityAttributes, creationDisposition, flagsAndAttributes, templateFileHandle);
 
     if (_fileHandle == INVALID_HANDLE_VALUE)
     {
+        _fileHandle = nullptr;
         return FALSE;
     }
 
-    _fileSize = ::GetFileSize(_fileHandle, NULL);
+    LARGE_INTEGER size = {};
+    if (!GetFileSizeEx(_fileHandle, &size) || size.QuadPart < 0 ||
+        static_cast<unsigned long long>(size.QuadPart) > static_cast<unsigned long long>(static_cast<DWORD_PTR>(-1)))
+    {
+        CloseHandle(_fileHandle);
+        _fileHandle = nullptr;
+        _fileSize = 0;
+        return FALSE;
+    }
 
+    _fileSize = static_cast<DWORD_PTR>(size.QuadPart);
     return TRUE;
 }
 

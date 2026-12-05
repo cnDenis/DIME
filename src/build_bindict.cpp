@@ -8,9 +8,10 @@
 //   build_bindict.exe <in.txt> <out.bin> [--max-code N] [--verify]
 //   build_bindict.exe                      (no args: compile every Dictionary\*.txt)
 //
-// Output is written to <out.bin>.tmp then published atomically (rename aside
-// any existing .bin, move tmp into place) and bumps HKCU\Software\DIME\
-// DictionaryVersion so running IME instances can hot-reload on focus.
+// Output is written to <out.bin>.tmp then published with
+// MoveFileEx(MOVEFILE_REPLACE_EXISTING). That replaces a .bin still mapped
+// with FILE_SHARE_DELETE without deleting the name first. A successful publish
+// bumps HKCU\Software\DIME\DictionaryVersion so running IME instances reload.
 //
 // In no-argument mode the tool scans the source dictionary folder (Dictionary)
 // for all *.txt files and writes a sibling <name>.bin next to each (pinyin
@@ -371,48 +372,14 @@ static void BumpDictionaryVersion()
     RegCloseKey(hKey);
 }
 
-// Atomically publish tmpPath as outPath:
-//   best-effort delete outPath.old -> rename outPath to .old (or delete-pending)
-//   -> rename tmp to outPath -> bump DictionaryVersion -> try delete .old
+// Publish tmpPath as outPath.
+// MOVEFILE_REPLACE_EXISTING replaces a destination opened with FILE_SHARE_DELETE.
+// Existing mappings keep the old bytes; the name points at the new file.
+// Do not DeleteFile(outPath): that marks the name delete-pending, and the
+// following create fails until every reader exits.
 static bool PublishBinAtomically(const wchar_t* tmpPath, const wchar_t* outPath)
 {
-    wchar_t oldPath[MAX_PATH] = {};
-    if (wcslen(outPath) + 4 >= MAX_PATH) // ".old"
-    {
-        fwprintf(stderr, L"[ERROR] path too long for .old: %s\n", outPath);
-        return false;
-    }
-    wcscpy_s(oldPath, ARRAYSIZE(oldPath), outPath);
-    wcscat_s(oldPath, ARRAYSIZE(oldPath), L".old");
-
-    DeleteFileW(oldPath); // 清残留; 仍被 map 则失败, 忽略.
-
-    if (GetFileAttributesW(outPath) != INVALID_FILE_ATTRIBUTES)
-    {
-        if (!MoveFileExW(outPath, oldPath, MOVEFILE_REPLACE_EXISTING))
-        {
-            // .old 可能仍被占用: 对当前 .bin 做 delete-pending (需读者 FILE_SHARE_DELETE).
-            if (!DeleteFileW(outPath))
-            {
-                wchar_t orphan[MAX_PATH] = {};
-                if (swprintf_s(orphan, ARRAYSIZE(orphan), L"%s.old.%lu",
-                               outPath, GetTickCount()) < 0)
-                {
-                    fwprintf(stderr, L"[ERROR] cannot retire existing bin: %s (err %lu)\n",
-                             outPath, GetLastError());
-                    return false;
-                }
-                if (!MoveFileW(outPath, orphan))
-                {
-                    fwprintf(stderr, L"[ERROR] cannot rename existing bin aside: %s (err %lu)\n",
-                             outPath, GetLastError());
-                    return false;
-                }
-            }
-        }
-    }
-
-    if (!MoveFileExW(tmpPath, outPath, 0))
+    if (!MoveFileExW(tmpPath, outPath, MOVEFILE_REPLACE_EXISTING))
     {
         fwprintf(stderr, L"[ERROR] cannot publish %s -> %s (err %lu)\n",
                  tmpPath, outPath, GetLastError());
@@ -420,8 +387,34 @@ static bool PublishBinAtomically(const wchar_t* tmpPath, const wchar_t* outPath)
     }
 
     BumpDictionaryVersion();
-    DeleteFileW(oldPath); // 无人占用时可立刻清掉.
     return true;
+}
+
+// 文件名 stem 是否为 pinyin (忽略大小写). 不看目录名.
+bool FileStemIsPinyin(const wchar_t* path)
+{
+    if (!path || path[0] == L'\0')
+    {
+        return false;
+    }
+    const wchar_t* base = path;
+    for (const wchar_t* p = path; *p; ++p)
+    {
+        if (*p == L'\\' || *p == L'/')
+        {
+            base = p + 1;
+        }
+    }
+    const wchar_t* dot = nullptr;
+    for (const wchar_t* p = base; *p; ++p)
+    {
+        if (*p == L'.')
+        {
+            dot = p;
+        }
+    }
+    const size_t stemLen = dot ? static_cast<size_t>(dot - base) : wcslen(base);
+    return stemLen == 6 && _wcsnicmp(base, L"pinyin", 6) == 0;
 }
 
 } // namespace
@@ -461,19 +454,11 @@ int wmain(int argc, wchar_t** argv)
         }
     }
 
-    // Pinyin dictionaries get --max-code 24 by default (mirrors the no-arg batch
-    // mode and deploy_test.bat), unless an explicit --max-code was supplied. This
-    // keeps the runtime's generic "build_bindict <txt> <bin>" call pinyin-aware.
-    if (maxCode == 0 && inPath)
+    // 未显式传入 --max-code 时, 仅当文件名 stem 为 pinyin 才限制码长.
+    // 目录名里的 pinyin 不算.
+    if (maxCode == 0 && FileStemIsPinyin(inPath))
     {
-        for (const wchar_t* p = inPath; *p; ++p)
-        {
-            if ((*p == L'p' || *p == L'P') && _wcsnicmp(p, L"pinyin", 6) == 0)
-            {
-                maxCode = 24;
-                break;
-            }
-        }
+        maxCode = 24;
     }
 
     if (!inPath || !outPath)
@@ -945,7 +930,7 @@ int BuildAllFromDict()
         argv2[0] = const_cast<wchar_t*>(L"build_bindict");
         argv2[1] = inBuf;
         argv2[2] = outBuf;
-        if (wcsstr(fd.cFileName, L"pinyin") != nullptr)
+        if (FileStemIsPinyin(fd.cFileName))
         {
             wcscpy_s(maxCodeArg, ARRAYSIZE(maxCodeArg), L"24");
             argv2[3] = const_cast<wchar_t*>(L"--max-code");

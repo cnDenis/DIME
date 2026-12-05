@@ -182,7 +182,7 @@ BOOL CDIME::_TryApplyCmdEng(_In_ const CStringRange *pCandidate, TfEditCookie ec
 //
 //----------------------------------------------------------------------------
 
-HRESULT CDIME::_HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContext, WCHAR wch)
+HRESULT CDIME::_HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContext, WCHAR wch, BOOL enterShiftEnglish)
 {
     ITfRange* pRangeComposition = nullptr;
     TF_SELECTION tfSelection;
@@ -266,7 +266,8 @@ HRESULT CDIME::_HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContex
     // Note: ':' (Shift+;) is not handled here; it is committed via punctuation /
     // full-half-width paths in _IsKeyEaten instead of entering English mode.
     if (wch == L';' && pCompositionProcessorEngine->GetVirtualKeyLength() == 0 &&
-        !pCompositionProcessorEngine->IsEnglishInput())
+        !pCompositionProcessorEngine->IsEnglishInput() &&
+        !pCompositionProcessorEngine->IsPinyinInput())
     {
         pCompositionProcessorEngine->SetEnglishInput(TRUE);
         DIME_DEBUG_LOG(L"english mode ON (; triggered)");
@@ -286,14 +287,14 @@ HRESULT CDIME::_HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContex
         goto Exit;
     }
 
-    // Enter temporary English mode by typing a Shift+capital letter on an empty
-    // buffer. The capital seeds the English text with its case preserved (e.g. "A...").
-    // CapsLock alone must NOT trigger this: those letters are still wubi codes
-    // (lookup is case-insensitive). Require Shift, matching IsVirtualKeyNeed.
-    if (wch >= L'A' && wch <= L'Z' &&
-        (GetKeyState(VK_SHIFT) & 0x8000) &&
+    // 空缓冲 Shift+大写进入临时英文. 是否按住 Shift 在吃键时已经判定,
+    // 结果随 FUNCTION_INPUT_SHIFT_ENGLISH 传入. CapsLock 大写不会带这个标志.
+    // 会话可能晚于松键, 这里不再读 GetKeyState.
+    if (enterShiftEnglish &&
+        wch >= L'A' && wch <= L'Z' &&
         pCompositionProcessorEngine->GetVirtualKeyLength() == 0 &&
-        !pCompositionProcessorEngine->IsEnglishInput())
+        !pCompositionProcessorEngine->IsEnglishInput() &&
+        !pCompositionProcessorEngine->IsPinyinInput())
     {
         pCompositionProcessorEngine->SetEnglishInput(TRUE);
         DIME_DEBUG_LOG(L"english mode ON (Shift+capital triggered)");
@@ -494,7 +495,7 @@ HRESULT CDIME::_HandleCompositionInputWorker(_In_ CCompositionProcessorEngine *p
 //
 //----------------------------------------------------------------------------
 
-HRESULT CDIME::_CreateAndStartCandidate(_In_ CCompositionProcessorEngine *pCompositionProcessorEngine, TfEditCookie ec, _In_ ITfContext *pContext)
+HRESULT CDIME::_CreateAndStartCandidate(_In_ CCompositionProcessorEngine *pCompositionProcessorEngine, TfEditCookie ec, _In_ ITfContext *pContext, BOOL ensureComposition)
 {
     HRESULT hr = S_OK;
 
@@ -504,7 +505,7 @@ HRESULT CDIME::_CreateAndStartCandidate(_In_ CCompositionProcessorEngine *pCompo
         (_pCandidateListUIPresenter && _pCandidateListUIPresenter->HasCandidateWindow()) ? 1 : 0,
         _candidateMode);
 
-    if (!_pComposition && pContext)
+    if (ensureComposition && !_pComposition && pContext)
     {
         _StartCompositionAt(ec, pContext);
     }
@@ -618,14 +619,24 @@ HRESULT CDIME::_RefreshActiveCandidateUI(TfEditCookie ec, _In_ ITfContext *pCont
     }
 
     DWORD_PTR keyLen = _pCompositionProcessorEngine->GetVirtualKeyLength();
-    if (keyLen == 0)
+    BOOL modeOnly = (keyLen == 0) &&
+        (_pCompositionProcessorEngine->IsPinyinInput() ||
+         _pCompositionProcessorEngine->IsEnglishInput());
+    if (keyLen == 0 && !modeOnly)
     {
         DIME_DEBUG_LOG(L"skip keyLen=0");
         return S_OK;
     }
 
     CStringRange keystroke;
-    keystroke.Set(_pCompositionProcessorEngine->GetKeystrokeBuffer()->Get(), keyLen);
+    if (keyLen > 0 && _pCompositionProcessorEngine->GetKeystrokeBuffer())
+    {
+        keystroke.Set(_pCompositionProcessorEngine->GetKeystrokeBuffer()->Get(), keyLen);
+    }
+    else
+    {
+        keystroke.Set(L"", 0);
+    }
 
     if (!_pCandidateListUIPresenter || !_pCandidateListUIPresenter->HasCandidateWindow())
     {
@@ -634,18 +645,25 @@ HRESULT CDIME::_RefreshActiveCandidateUI(TfEditCookie ec, _In_ ITfContext *pCont
             (_pCandidateListUIPresenter && _pCandidateListUIPresenter->HasCandidateWindow()) ? 1 : 0,
             (int)keyLen,
             keystroke.Get());
-        _CreateAndStartCandidate(_pCompositionProcessorEngine, ec, pContext);
+        // 空缓冲模式不再起组字. 记事本会立刻结束空组字, 在这个回调里重起会递归拆除.
+        _CreateAndStartCandidate(_pCompositionProcessorEngine, ec, pContext, keyLen > 0);
     }
 
     if (_pCandidateListUIPresenter)
     {
         CDIMEArray<CCandidateListItem> candidateList;
-        _pCompositionProcessorEngine->GetCandidateList(&candidateList, TRUE, FALSE);
+        CDIMEArray<CCandidateListItem>* pList = nullptr;
+        if (keyLen > 0)
+        {
+            _pCompositionProcessorEngine->GetCandidateList(&candidateList, TRUE, FALSE);
+            if (candidateList.Count() > 0)
+            {
+                pList = &candidateList;
+            }
+        }
 
         _pCandidateListUIPresenter->_UpdateEditCookie(ec);
-        _pCandidateListUIPresenter->_RefreshCandidateContent(
-            &keystroke,
-            candidateList.Count() > 0 ? &candidateList : nullptr);
+        _pCandidateListUIPresenter->_RefreshCandidateContent(&keystroke, pList);
     }
     else
     {
@@ -753,30 +771,10 @@ HRESULT CDIME::_HandleCompositionFinalize(TfEditCookie ec, _In_ ITfContext *pCon
     }
     else
     {
-        // Finalize current text store strings
-        if (_IsComposing())
-        {
-            ULONG fetched = 0;
-            TF_SELECTION tfSelection;
-
-            if (FAILED(pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &tfSelection, &fetched)) || fetched != 1)
-            {
-                return S_FALSE;
-            }
-
-            ITfRange* pRangeComposition = nullptr;
-            if (SUCCEEDED(_pComposition->GetRange(&pRangeComposition)))
-            {
-                if (_IsRangeCovered(ec, tfSelection.range, pRangeComposition))
-                {
-                    _EndComposition(pContext);
-                }
-
-                pRangeComposition->Release();
-            }
-
-            tfSelection.range->Release();
-        }
+        // 组字范围里已有的词 (短语联想基词) 留下来. 没写过临时文本时, 和取消一样只清编码和候选.
+        // 不再排队 _EndComposition: 同步收尾之后那次异步会话会拆掉下一组字.
+        _HandleComplete(ec, pContext);
+        return S_OK;
     }
 
     _HandleCancel(ec, pContext);
@@ -890,61 +888,71 @@ HRESULT CDIME::_HandleCompositionConvert(TfEditCookie ec, _In_ ITfContext *pCont
 
 HRESULT CDIME::_HandleCompositionBackspace(TfEditCookie ec, _In_ ITfContext *pContext)
 {
-    ITfRange* pRangeComposition = nullptr;
-    TF_SELECTION tfSelection;
-    ULONG fetched = 0;
-    BOOL isCovered = TRUE;
+    CCompositionProcessorEngine* pEngine = _pCompositionProcessorEngine;
+    if (!pEngine)
+    {
+        return E_FAIL;
+    }
 
-    // Start the new (std::nothrow) compositon if there is no composition.
-    if (!_IsComposing())
+    TF_SELECTION tfSelection = {};
+    ULONG fetched = 0;
+    BOOL hasSelection = FALSE;
+
+    if (_IsComposing())
+    {
+        hasSelection = (pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &tfSelection, &fetched) == S_OK &&
+            fetched == 1 && tfSelection.range != nullptr);
+        if (!hasSelection)
+        {
+            tfSelection.range = nullptr;
+        }
+
+        ITfRange* pRangeComposition = nullptr;
+        if (hasSelection && _pComposition &&
+            SUCCEEDED(_pComposition->GetRange(&pRangeComposition)) && pRangeComposition != nullptr)
+        {
+            BOOL isCovered = _IsRangeCovered(ec, tfSelection.range, pRangeComposition);
+            pRangeComposition->Release();
+            if (!isCovered)
+            {
+                // 退格落在旧组字外面: 结束旧组字, 不要去删组字范围里已有的字.
+                _DiscardStaleComposition(ec, pContext);
+                tfSelection.range->Release();
+                return S_OK;
+            }
+        }
+    }
+    else if (pEngine->GetVirtualKeyLength() == 0 &&
+             !pEngine->IsEnglishInput() &&
+             !pEngine->IsPinyinInput())
     {
         return S_OK;
     }
 
-    // first, test where a keystroke would go in the document if we did an insert
-    if (FAILED(pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &tfSelection, &fetched)) || fetched != 1)
-    {
-        return S_FALSE;
-    }
-
-    // is the insertion point covered by a composition?
-    if (_pComposition && SUCCEEDED(_pComposition->GetRange(&pRangeComposition)))
-    {
-        isCovered = _IsRangeCovered(ec, tfSelection.range, pRangeComposition);
-
-        pRangeComposition->Release();
-
-        if (!isCovered)
-        {
-            // 退格落在旧组字外面: 结束旧组字, 不要去删组字范围里已有的字.
-            _DiscardStaleComposition(ec, pContext);
-            goto Exit;
-        }
-    }
-
-    //
-    // Add virtual key to composition processor engine
-    //
-    CCompositionProcessorEngine* pCompositionProcessorEngine = nullptr;
-    pCompositionProcessorEngine = _pCompositionProcessorEngine;
-
-    DWORD_PTR vKeyLen = pCompositionProcessorEngine->GetVirtualKeyLength();
+    DWORD_PTR vKeyLen = pEngine->GetVirtualKeyLength();
 
     if (vKeyLen)
     {
-        pCompositionProcessorEngine->RemoveVirtualKey(vKeyLen - 1);
+        pEngine->RemoveVirtualKey(vKeyLen - 1);
 
-        if (pCompositionProcessorEngine->GetVirtualKeyLength())
+        if (pEngine->GetVirtualKeyLength())
         {
-            _HandleCompositionInputWorker(pCompositionProcessorEngine, ec, pContext);
+            if (!_IsComposing())
+            {
+                _StartCompositionAt(ec, pContext);
+            }
+            _HandleCompositionInputWorker(pEngine, ec, pContext);
         }
-        else if (pCompositionProcessorEngine->IsEnglishInput() ||
-                 pCompositionProcessorEngine->IsPinyinInput())
+        else if (pEngine->IsEnglishInput() || pEngine->IsPinyinInput())
         {
             // 缓冲刚清空: 保留临时英文/拼音态, 再按一次退格才退出.
+            if (!_IsComposing())
+            {
+                _StartCompositionAt(ec, pContext);
+            }
             if (!_pCandidateListUIPresenter)
             {
-                _CreateAndStartCandidate(pCompositionProcessorEngine, ec, pContext);
+                _CreateAndStartCandidate(pEngine, ec, pContext);
             }
             if (_pCandidateListUIPresenter)
             {
@@ -958,22 +966,24 @@ HRESULT CDIME::_HandleCompositionBackspace(TfEditCookie ec, _In_ ITfContext *pCo
             _HandleCancel(ec, pContext);
         }
     }
-    else if (pCompositionProcessorEngine->IsEnglishInput())
+    else if (pEngine->IsEnglishInput())
     {
         // Buffer is already empty: a further Backspace cancels the temporary
         // English mode.
-        pCompositionProcessorEngine->SetEnglishInput(FALSE);
+        pEngine->SetEnglishInput(FALSE);
         _HandleCancel(ec, pContext);
     }
-    else if (pCompositionProcessorEngine->IsPinyinInput())
+    else if (pEngine->IsPinyinInput())
     {
         // 无编码时退格: 退出临时拼音.
-        pCompositionProcessorEngine->SetPinyinInput(FALSE);
+        pEngine->SetPinyinInput(FALSE);
         _HandleCancel(ec, pContext);
     }
 
-Exit:
-    tfSelection.range->Release();
+    if (tfSelection.range != nullptr)
+    {
+        tfSelection.range->Release();
+    }
     return S_OK;
 }
 

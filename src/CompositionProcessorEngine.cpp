@@ -159,6 +159,7 @@ CCompositionProcessorEngine::CCompositionProcessorEngine()
     _imeModeSnapshotValid = FALSE;
     _imeModeSnapshotFullWidth = FALSE;
     _imeModeSnapshotChinesePunctuation = FALSE;
+    _restoringImeModeSnapshot = FALSE;
 
     InitKeyStrokeTable();
 }
@@ -539,6 +540,9 @@ void CCompositionProcessorEngine::LoadFullCandidateList(_Inout_ CDIMEArray<CCand
 
 void CCompositionProcessorEngine::GetCandidateList(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList, BOOL isIncrementalWordSearch, BOOL isWildcardSearch, BOOL loadAllCandidates)
 {
+    // 提前返回也要清掉上一轮的截断标志, 避免翻页误触发全量加载.
+    _candidatesTruncated = FALSE;
+
     // In temporary English mode characters are collected literally; no
     // dictionary lookup and no candidate list is produced.
     if (_isEnglishInput)
@@ -559,7 +563,6 @@ void CCompositionProcessorEngine::GetCandidateList(_Inout_ CDIMEArray<CCandidate
 
     _candidateListIncremental = isIncrementalWordSearch;
     _candidateListWildcard = isWildcardSearch;
-    _candidatesTruncated = FALSE;
 
     UINT maxCount = 0;
     if (!loadAllCandidates && isIncrementalWordSearch)
@@ -653,7 +656,10 @@ void CCompositionProcessorEngine::GetCandidateList(_Inout_ CDIMEArray<CCandidate
         _pTableDictionaryEngine->CollectWord(&_keystrokeBuffer, pCandidateList);
     }
 
-    _ExpandCmdCandidates(pCandidateList);
+    // 增量检索已把键入前缀裁掉, 剩余为空才是整码. 通配命中剩余非空, 命令词条被丢掉.
+    // 精确检索没有裁剪, 每条都已是整码, 直接展开.
+    const BOOL onlyFullCode = (isIncrementalWordSearch || isWildcardSearch) ? TRUE : FALSE;
+    _ExpandCmdCandidates(pCandidateList, onlyFullCode);
 }
 
 BOOL CCompositionProcessorEngine::IsCmdCandidate(_In_ const CStringRange *pItem, _In_z_ LPCWSTR cmdLiteral)
@@ -788,18 +794,28 @@ static void FormatChineseDate(_Out_writes_(cch) WCHAR* buf, size_t cch, const SY
     AppendLiteral(buf, cch, used, L"日");
 }
 
-// 十一时零六分三十秒.
+// 分, 秒的 1-9 读作零X. 0 由 AppendChineseCardinal 输出零, 不再加前缀.
+static void AppendChineseClockField(_Inout_updates_(cch) WCHAR* buf, size_t cch, _Inout_ size_t& used, UINT n)
+{
+    if (n > 0 && n < 10)
+    {
+        AppendLiteral(buf, cch, used, L"零");
+    }
+    AppendChineseCardinal(buf, cch, used, n);
+}
+
+// 十一时零六分三十秒. 时不补零 (六时, 零时).
 static void FormatChineseTime(_Out_writes_(cch) WCHAR* buf, size_t cch, const SYSTEMTIME& st, BOOL withSeconds)
 {
     size_t used = 0;
     buf[0] = L'\0';
     AppendChineseCardinal(buf, cch, used, st.wHour);
     AppendLiteral(buf, cch, used, L"时");
-    AppendChineseCardinal(buf, cch, used, st.wMinute);
+    AppendChineseClockField(buf, cch, used, st.wMinute);
     AppendLiteral(buf, cch, used, L"分");
     if (withSeconds)
     {
-        AppendChineseCardinal(buf, cch, used, st.wSecond);
+        AppendChineseClockField(buf, cch, used, st.wSecond);
         AppendLiteral(buf, cch, used, L"秒");
     }
 }
@@ -897,24 +913,28 @@ void CCompositionProcessorEngine::_AppendCmdNowCandidates(_Inout_ CDIMEArray<CCa
         st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
     _AppendStoredCandidate(pOut, buf);
 
-    // Unix 时间戳: 秒 / 毫秒 (UTC 纪元; 与上面本地显示为同一时刻).
+    // Unix 时间戳: 秒 / 毫秒. 由上面的本地时间换算, 与显示是同一时刻.
     {
-        FILETIME ft = {};
-        GetSystemTimeAsFileTime(&ft);
-        ULARGE_INTEGER uli = {};
-        uli.LowPart = ft.dwLowDateTime;
-        uli.HighPart = ft.dwHighDateTime;
-        // FILETIME: 100ns since 1601-01-01; Unix epoch 1970-01-01 差 116444736000000000.
-        const ULONGLONG kEpochDiff = 116444736000000000ull;
-        if (uli.QuadPart >= kEpochDiff)
+        FILETIME localFt = {};
+        FILETIME utcFt = {};
+        // 换算失败就不出时间戳, 日期时间候选仍保留.
+        if (SystemTimeToFileTime(&st, &localFt) && LocalFileTimeToFileTime(&localFt, &utcFt))
         {
-            const ULONGLONG unix100ns = uli.QuadPart - kEpochDiff;
-            const ULONGLONG unixSec = unix100ns / 10000000ull;
-            const ULONGLONG unixMs = unix100ns / 10000ull;
-            StringCchPrintfW(buf, ARRAYSIZE(buf), L"%llu", unixSec);
-            _AppendStoredCandidate(pOut, buf);
-            StringCchPrintfW(buf, ARRAYSIZE(buf), L"%llu", unixMs);
-            _AppendStoredCandidate(pOut, buf);
+            ULARGE_INTEGER uli = {};
+            uli.LowPart = utcFt.dwLowDateTime;
+            uli.HighPart = utcFt.dwHighDateTime;
+            // FILETIME: 100ns since 1601-01-01; Unix epoch 1970-01-01 差 116444736000000000.
+            const ULONGLONG kEpochDiff = 116444736000000000ull;
+            if (uli.QuadPart >= kEpochDiff)
+            {
+                const ULONGLONG unix100ns = uli.QuadPart - kEpochDiff;
+                const ULONGLONG unixSec = unix100ns / 10000000ull;
+                const ULONGLONG unixMs = unix100ns / 10000ull;
+                StringCchPrintfW(buf, ARRAYSIZE(buf), L"%llu", unixSec);
+                _AppendStoredCandidate(pOut, buf);
+                StringCchPrintfW(buf, ARRAYSIZE(buf), L"%llu", unixMs);
+                _AppendStoredCandidate(pOut, buf);
+            }
         }
     }
 
@@ -1124,19 +1144,21 @@ void CCompositionProcessorEngine::_AppendCmdLetterCandidates(_Inout_ CDIMEArray<
     }
 }
 
-void CCompositionProcessorEngine::_ExpandCmdCandidates(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList)
+void CCompositionProcessorEngine::_ExpandCmdCandidates(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList, BOOL onlyFullCode)
 {
     if (!pCandidateList || pCandidateList->Count() == 0)
     {
         return;
     }
 
+    const size_t cmdPrefixLen = wcslen(DIME_CMD_PREFIX);
     BOOL hasCmd = FALSE;
     for (UINT i = 0; i < pCandidateList->Count(); i++)
     {
         CCandidateListItem* pLI = pCandidateList->GetAt(i);
-        if (pLI && pLI->_ItemString.GetLength() >= 4 &&
-            wcsncmp(pLI->_ItemString.Get(), DIME_CMD_PREFIX, 4) == 0)
+        if (pLI && pLI->_ItemString.Get() &&
+            pLI->_ItemString.GetLength() >= cmdPrefixLen &&
+            wcsncmp(pLI->_ItemString.Get(), DIME_CMD_PREFIX, cmdPrefixLen) == 0)
         {
             hasCmd = TRUE;
             break;
@@ -1156,6 +1178,15 @@ void CCompositionProcessorEngine::_ExpandCmdCandidates(_Inout_ CDIMEArray<CCandi
     {
         CCandidateListItem* pLI = pCandidateList->GetAt(i);
         if (!pLI)
+        {
+            continue;
+        }
+
+        // 前缀或通配: 编码没被键入部分盖满时丢掉 CMD:*, 避免半码展开或把字面量上屏.
+        const BOOL isCmd = pLI->_ItemString.Get() &&
+            pLI->_ItemString.GetLength() >= cmdPrefixLen &&
+            wcsncmp(pLI->_ItemString.Get(), DIME_CMD_PREFIX, cmdPrefixLen) == 0;
+        if (isCmd && onlyFullCode && pLI->_FindKeyCode.GetLength() != 0)
         {
             continue;
         }
@@ -1403,6 +1434,13 @@ void CCompositionProcessorEngine::_GetPinyinCandidateList(_Inout_ CDIMEArray<CCa
                 if (GetWubiCodeForWord(&pLI->_ItemString, &wubiCode))
                 {
                     pLI->_FindKeyCode.Set(wubiCode.Get(), wubiCode.GetLength());
+                }
+                else
+                {
+                    // 反查不到五笔码时右侧留空, 避免把拼音键显示成五笔码.
+                    CStringRange emptyKey;
+                    emptyKey.Set(L"", 0);
+                    pLI->_FindKeyCode.Set(emptyKey);
                 }
             }
         }
@@ -1971,8 +2009,44 @@ void CCompositionProcessorEngine::ToggleOnlyCommon(_In_ ITfThreadMgr *pThreadMgr
     _settingsVersion = ver;
 }
 
+void CCompositionProcessorEngine::_EnsureImeModeSnapshotFromRegistry()
+{
+    if (_imeModeSnapshotValid)
+    {
+        return;
+    }
+    BOOL isFullWidth = FALSE;
+    BOOL isChinesePunctuation = TRUE;
+    _LoadSettings(isFullWidth, isChinesePunctuation);
+    _imeModeSnapshotFullWidth = isFullWidth;
+    _imeModeSnapshotChinesePunctuation = isChinesePunctuation;
+    _imeModeSnapshotValid = TRUE;
+}
+
+BOOL CCompositionProcessorEngine::GetImeModeSnapshot(_Out_ BOOL* isFullWidth, _Out_ BOOL* isChinesePunctuation) const
+{
+    if (isFullWidth == nullptr || isChinesePunctuation == nullptr || !_imeModeSnapshotValid)
+    {
+        return FALSE;
+    }
+    *isFullWidth = _imeModeSnapshotFullWidth;
+    *isChinesePunctuation = _imeModeSnapshotChinesePunctuation;
+    return TRUE;
+}
+
 void CCompositionProcessorEngine::SetDoubleSingleByte(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId, BOOL isFullWidth)
 {
+    // 英文态 compartment 是临时覆盖. 只更新快照和注册表, 保持半角.
+    BOOL isOpen = TRUE;
+    CCompartment CompartmentKeyboardOpen(pThreadMgr, tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
+    if (SUCCEEDED(CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen)) && !isOpen)
+    {
+        _EnsureImeModeSnapshotFromRegistry();
+        _imeModeSnapshotFullWidth = isFullWidth ? TRUE : FALSE;
+        _SaveSettings(_imeModeSnapshotFullWidth, _imeModeSnapshotChinesePunctuation);
+        return;
+    }
+
     CCompartment CompartmentDoubleSingleByte(pThreadMgr, tfClientId, Global::DIMEGuidCompartmentDoubleSingleByte);
     CompartmentDoubleSingleByte._SetCompartmentBOOL(isFullWidth);
 
@@ -1985,6 +2059,16 @@ void CCompositionProcessorEngine::SetDoubleSingleByte(_In_ ITfThreadMgr *pThread
 
 void CCompositionProcessorEngine::SetPunctuation(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId, BOOL isChinesePunctuation)
 {
+    BOOL isOpen = TRUE;
+    CCompartment CompartmentKeyboardOpen(pThreadMgr, tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
+    if (SUCCEEDED(CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen)) && !isOpen)
+    {
+        _EnsureImeModeSnapshotFromRegistry();
+        _imeModeSnapshotChinesePunctuation = isChinesePunctuation ? TRUE : FALSE;
+        _SaveSettings(_imeModeSnapshotFullWidth, _imeModeSnapshotChinesePunctuation);
+        return;
+    }
+
     CCompartment CompartmentPunctuation(pThreadMgr, tfClientId, Global::DIMEGuidCompartmentPunctuation);
     CompartmentPunctuation._SetCompartmentBOOL(isChinesePunctuation);
 
@@ -2588,7 +2672,9 @@ void CCompositionProcessorEngine::TryCleanupStaleBinOldFiles(_In_z_ LPCWSTR dict
         if (SUCCEEDED(StringCchCopy(path, ARRAYSIZE(path), dictDir)) &&
             SUCCEEDED(StringCchCat(path, ARRAYSIZE(path), fd.cFileName)))
         {
-            DeleteFileW(path); // 仍被 map 时失败, 忽略.
+            // 仍被映射时 DeleteFile 会成功并把名字留在 delete-pending, 等最后一个句柄关闭.
+            // 新的发布不再占用固定的 .old 名字, 这里只清以前留下的残留.
+            DeleteFileW(path);
         }
     } while (FindNextFileW(hFind, &fd));
     FindClose(hFind);
@@ -2605,17 +2691,11 @@ void CCompositionProcessorEngine::ReloadDictionariesIfVersionChanged()
     DIME_INFO_LOG(L"ReloadDictionariesIfVersionChanged local=%llu remote=%llu",
         _dictionaryVersion, remote);
 
-    if (_pTextService)
-    {
-        _pTextService->_ResetInputForModeChange();
-    }
-
     WCHAR dictDir[MAX_PATH] = {L'\0'};
     if (!ResolveDictionaryDirectory(dictDir, ARRAYSIZE(dictDir)))
     {
         DIME_ERROR_LOG(L"ReloadDictionariesIfVersionChanged: cannot resolve dict directory");
-        // 仍对齐版本, 避免获焦时反复失败刷日志; 下次 bump 会再试.
-        AcknowledgeDictionaryVersion();
+        // 不对齐版本, 下次获焦再试.
         return;
     }
     size_t dictDirLen = wcslen(dictDir);
@@ -2623,40 +2703,75 @@ void CCompositionProcessorEngine::ReloadDictionariesIfVersionChanged()
     WCHAR stem[64] = {L'\0'};
     StringCchCopy(stem, ARRAYSIZE(stem), _mainDictionaryName);
 
-    _UnloadMainDictionary();
-    if (!_LoadMainDictionaryFromStem(stem, dictDir, dictDirLen))
+    // 先装到临时对象. 失败则保留仍在映射的旧词库, 也不确认版本, 下次获焦再试.
+    CFileMapping* pNewFile = nullptr;
+    CTableDictionaryEngine* pNewEngine = nullptr;
+    WCHAR applied[64] = {L'\0'};
+    StringCchCopy(applied, ARRAYSIZE(applied), stem);
+    BOOL stemTransient = FALSE;
+    BOOL mainOk = _LoadMainDictionaryFromStem(stem, dictDir, dictDirLen, &pNewFile, &pNewEngine, &stemTransient);
+    if (!mainOk)
     {
+        if (stemTransient)
+        {
+            // 文件被占用或编译超时. 保留旧映射和注册表, 下次获焦再试.
+            DIME_WARNING_LOG(L"ReloadDictionaries: load %s failed temporarily, keeping current dictionary", stem);
+            return;
+        }
         DIME_WARNING_LOG(L"ReloadDictionaries: load %s failed, fallback %s", stem, TEXTSERVICE_DIC_STEM);
         if (_wcsicmp(stem, TEXTSERVICE_DIC_STEM) != 0 &&
-            _LoadMainDictionaryFromStem(TEXTSERVICE_DIC_STEM, dictDir, dictDirLen))
+            _LoadMainDictionaryFromStem(TEXTSERVICE_DIC_STEM, dictDir, dictDirLen, &pNewFile, &pNewEngine))
         {
-            StringCchCopy(_mainDictionaryName, ARRAYSIZE(_mainDictionaryName), TEXTSERVICE_DIC_STEM);
-            WriteDictionaryNameToRegistry(TEXTSERVICE_DIC_STEM);
-        }
-        else
-        {
-            DIME_ERROR_LOG(L"ReloadDictionaries: main dictionary reload FAILED");
+            mainOk = TRUE;
+            StringCchCopy(applied, ARRAYSIZE(applied), TEXTSERVICE_DIC_STEM);
         }
     }
-    else
+    if (!mainOk)
     {
-        StringCchCopy(_mainDictionaryName, ARRAYSIZE(_mainDictionaryName), stem);
+        DIME_ERROR_LOG(L"ReloadDictionaries: main dictionary reload FAILED");
+        return;
     }
 
-    if (_pPinyinDictionaryEngine)
-    {
-        delete _pPinyinDictionaryEngine;
-        _pPinyinDictionaryEngine = nullptr;
-    }
-    if (_pPinyinDictionaryFile)
-    {
-        delete _pPinyinDictionaryFile;
-        _pPinyinDictionaryFile = nullptr;
-    }
-    if (!_LoadDictionary(TEXTSERVICE_PINYIN_DIC, dictDir, dictDirLen,
-                         &_pPinyinDictionaryFile, &_pPinyinDictionaryEngine))
+    CFileMapping* pNewPyFile = nullptr;
+    CTableDictionaryEngine* pNewPyEngine = nullptr;
+    BOOL pyOk = _LoadDictionary(TEXTSERVICE_PINYIN_DIC, dictDir, dictDirLen, &pNewPyFile, &pNewPyEngine);
+    if (!pyOk)
     {
         DIME_WARNING_LOG(L"ReloadDictionaries: pinyin dictionary not loaded (optional)");
+    }
+
+    // 候选字符串指向旧映射. 新词库已经装好, 先清输入再换掉旧对象.
+    if (_pTextService)
+    {
+        _pTextService->_ResetInputForModeChange();
+    }
+
+    _UnloadMainDictionary();
+    _pDictionaryFile = pNewFile;
+    _pTableDictionaryEngine = pNewEngine;
+    StringCchCopy(_mainDictionaryName, ARRAYSIZE(_mainDictionaryName), applied);
+    if (_wcsicmp(applied, stem) != 0)
+    {
+        WriteDictionaryNameToRegistry(applied);
+        // 词库名变了, 让其它进程在获焦时跟上, 而不是只靠 DictionaryVersion (那只管 .bin 内容).
+        BumpSettingsVersionInRegistry();
+        AcknowledgeSettingsVersion();
+    }
+
+    if (pyOk)
+    {
+        if (_pPinyinDictionaryEngine)
+        {
+            delete _pPinyinDictionaryEngine;
+            _pPinyinDictionaryEngine = nullptr;
+        }
+        if (_pPinyinDictionaryFile)
+        {
+            delete _pPinyinDictionaryFile;
+            _pPinyinDictionaryFile = nullptr;
+        }
+        _pPinyinDictionaryFile = pNewPyFile;
+        _pPinyinDictionaryEngine = pNewPyEngine;
     }
 
     if (_pTableDictionaryEngine)
@@ -2671,7 +2786,8 @@ void CCompositionProcessorEngine::ReloadDictionariesIfVersionChanged()
     }
 
     TryCleanupStaleBinOldFiles(dictDir);
-    AcknowledgeDictionaryVersion();
+    // 对齐入口看到的版本, 不重读注册表. 重载期间的新 bump 留到下次获焦.
+    _dictionaryVersion = remote;
 
     if (_pTextService)
     {
@@ -2696,11 +2812,15 @@ void CCompositionProcessorEngine::ApplySettingsFromRegistryIfNeeded()
         _settingsVersion, remote);
 
     // --- Dictionary ---
+    BOOL dictionaryFallbackBumped = FALSE;
     WCHAR stem[64] = {L'\0'};
     ReadDictionaryNameFromRegistry(stem, ARRAYSIZE(stem));
     if (stem[0] != L'\0' && _wcsicmp(stem, _mainDictionaryName) != 0)
     {
+        ULONGLONG verBefore = _settingsVersion;
         SetMainDictionaryName(stem);
+        // 载入失败回退 wubi98 时会 bump 并 ack, 末尾不要退回进入时的 remote.
+        dictionaryFallbackBumped = (_settingsVersion != verBefore);
     }
 
     // --- Input mode compartments (only when TSF client is live) ---
@@ -2714,8 +2834,19 @@ void CCompositionProcessorEngine::ApplySettingsFromRegistryIfNeeded()
         CCompartment compartmentFull(_pThreadMgr, _tfClientId, Global::DIMEGuidCompartmentDoubleSingleByte);
         CCompartment compartmentPunct(_pThreadMgr, _tfClientId, Global::DIMEGuidCompartmentPunctuation);
         CCompartment compartmentOnly(_pThreadMgr, _tfClientId, Global::DIMEGuidCompartmentOnlyCommon);
-        compartmentFull._SetCompartmentBOOL(isFullWidth);
-        compartmentPunct._SetCompartmentBOOL(isChinesePunctuation);
+        // 英文态 compartment 是半角+英文标点的临时覆盖. 新选择写入快照, 切回中文再生效.
+        if (_imeModeSnapshotValid)
+        {
+            _imeModeSnapshotFullWidth = isFullWidth;
+            _imeModeSnapshotChinesePunctuation = isChinesePunctuation;
+            compartmentFull._SetCompartmentBOOL(FALSE);
+            compartmentPunct._SetCompartmentBOOL(FALSE);
+        }
+        else
+        {
+            compartmentFull._SetCompartmentBOOL(isFullWidth);
+            compartmentPunct._SetCompartmentBOOL(isChinesePunctuation);
+        }
         compartmentOnly._SetCompartmentBOOL(isOnlyCommon);
     }
 
@@ -2847,7 +2978,10 @@ void CCompositionProcessorEngine::ApplySettingsFromRegistryIfNeeded()
         NotifyInputModeChanged(_pThreadMgr);
     }
 
-    _settingsVersion = remote;
+    if (!dictionaryFallbackBumped)
+    {
+        _settingsVersion = remote;
+    }
 }
 
 BOOL CCompositionProcessorEngine::_IsValidDictionaryStem(_In_z_ LPCWSTR name)
@@ -2993,8 +3127,12 @@ void CCompositionProcessorEngine::_UnloadMainDictionary()
     }
 }
 
-BOOL CCompositionProcessorEngine::_LoadMainDictionaryFromStem(_In_z_ LPCWSTR stem, _In_ LPCWSTR pwszDir, size_t dirLen)
+BOOL CCompositionProcessorEngine::_LoadMainDictionaryFromStem(_In_z_ LPCWSTR stem, _In_ LPCWSTR pwszDir, size_t dirLen, _Out_ CFileMapping** ppFile, _Out_ CTableDictionaryEngine** ppEngine, _Out_opt_ BOOL* pfTransient)
 {
+    if (pfTransient)
+    {
+        *pfTransient = FALSE;
+    }
     if (!_IsValidDictionaryStem(stem))
     {
         return FALSE;
@@ -3004,7 +3142,7 @@ BOOL CCompositionProcessorEngine::_LoadMainDictionaryFromStem(_In_z_ LPCWSTR ste
     {
         return FALSE;
     }
-    return _LoadDictionary(dicFile, pwszDir, dirLen, &_pDictionaryFile, &_pTableDictionaryEngine);
+    return _LoadDictionary(dicFile, pwszDir, dirLen, ppFile, ppEngine, pfTransient);
 }
 
 BOOL CCompositionProcessorEngine::SetMainDictionaryName(_In_z_ LPCWSTR name)
@@ -3014,11 +3152,10 @@ BOOL CCompositionProcessorEngine::SetMainDictionaryName(_In_z_ LPCWSTR name)
         return FALSE;
     }
 
-    WriteDictionaryNameToRegistry(name);
-
     // 未激活引擎时只写注册表; 下次 Activate 再加载.
     if (_pTableDictionaryEngine == nullptr && _pDictionaryFile == nullptr)
     {
+        WriteDictionaryNameToRegistry(name);
         StringCchCopy(_mainDictionaryName, ARRAYSIZE(_mainDictionaryName), name);
         return TRUE;
     }
@@ -3033,22 +3170,45 @@ BOOL CCompositionProcessorEngine::SetMainDictionaryName(_In_z_ LPCWSTR name)
     {
         return FALSE;
     }
+    size_t dictDirLen = wcslen(dictDir);
 
-    _UnloadMainDictionary();
-    if (!_LoadMainDictionaryFromStem(name, dictDir, wcslen(dictDir)))
+    // 先装新词库. 失败则旧映射和注册表都保持原样.
+    CFileMapping* pNewFile = nullptr;
+    CTableDictionaryEngine* pNewEngine = nullptr;
+    const WCHAR* applied = name;
+    BOOL nameTransient = FALSE;
+    if (!_LoadMainDictionaryFromStem(name, dictDir, dictDirLen, &pNewFile, &pNewEngine, &nameTransient))
     {
-        // 回退到默认 wubi98.
+        if (nameTransient)
+        {
+            DIME_ERROR_LOG(L"SetMainDictionaryName: load %s failed temporarily, keeping current dictionary", name);
+            return FALSE;
+        }
         DIME_ERROR_LOG(L"SetMainDictionaryName: load %s failed, fallback to %s", name, TEXTSERVICE_DIC_STEM);
-        if (!_LoadMainDictionaryFromStem(TEXTSERVICE_DIC_STEM, dictDir, wcslen(dictDir)))
+        if (_wcsicmp(name, TEXTSERVICE_DIC_STEM) == 0 ||
+            !_LoadMainDictionaryFromStem(TEXTSERVICE_DIC_STEM, dictDir, dictDirLen, &pNewFile, &pNewEngine))
         {
             return FALSE;
         }
-        StringCchCopy(_mainDictionaryName, ARRAYSIZE(_mainDictionaryName), TEXTSERVICE_DIC_STEM);
-        WriteDictionaryNameToRegistry(TEXTSERVICE_DIC_STEM);
+        applied = TEXTSERVICE_DIC_STEM;
     }
-    else
+
+    // 候选字符串指向旧映射. 新词库已经装好, 先清输入再换掉旧对象.
+    if (_pTextService)
     {
-        StringCchCopy(_mainDictionaryName, ARRAYSIZE(_mainDictionaryName), name);
+        _pTextService->_ResetInputForModeChange();
+    }
+
+    _UnloadMainDictionary();
+    _pDictionaryFile = pNewFile;
+    _pTableDictionaryEngine = pNewEngine;
+    StringCchCopy(_mainDictionaryName, ARRAYSIZE(_mainDictionaryName), applied);
+    WriteDictionaryNameToRegistry(applied);
+    if (_wcsicmp(applied, name) != 0)
+    {
+        // 词库名回退了, 让其它进程在获焦时跟上.
+        BumpSettingsVersionInRegistry();
+        AcknowledgeSettingsVersion();
     }
 
     if (_pTableDictionaryEngine)
@@ -3058,11 +3218,6 @@ BOOL CCompositionProcessorEngine::SetMainDictionaryName(_In_z_ LPCWSTR name)
     }
 
     TryCleanupStaleBinOldFiles(dictDir);
-
-    if (_pTextService)
-    {
-        _pTextService->_ResetInputForModeChange();
-    }
     return TRUE;
 }
 
@@ -3080,14 +3235,26 @@ BOOL CCompositionProcessorEngine::SetupDictionaryFile()
     WCHAR stem[64] = {L'\0'};
     ReadDictionaryNameFromRegistry(stem, ARRAYSIZE(stem));
 
-    // 主词库 (必需); 所选词库失败时回退 wubi98.
-    if (!_LoadMainDictionaryFromStem(stem, pDictDir, dictDirLen))
+    // 主词库 (必需); 所选词库确定不可用时回退 wubi98 并写注册表.
+    // 占用或编译超时只在本进程用 wubi98, 注册表里的选择留到下次再试.
+    BOOL stemTransient = FALSE;
+    if (!_LoadMainDictionaryFromStem(stem, pDictDir, dictDirLen, &_pDictionaryFile, &_pTableDictionaryEngine, &stemTransient))
     {
         DIME_WARNING_LOG(L"SetupDictionaryFile: load %s failed, try default %s", stem, TEXTSERVICE_DIC_STEM);
         if (_wcsicmp(stem, TEXTSERVICE_DIC_STEM) != 0 &&
-            _LoadMainDictionaryFromStem(TEXTSERVICE_DIC_STEM, pDictDir, dictDirLen))
+            _LoadMainDictionaryFromStem(TEXTSERVICE_DIC_STEM, pDictDir, dictDirLen, &_pDictionaryFile, &_pTableDictionaryEngine))
         {
             StringCchCopy(_mainDictionaryName, ARRAYSIZE(_mainDictionaryName), TEXTSERVICE_DIC_STEM);
+            if (!stemTransient)
+            {
+                WriteDictionaryNameToRegistry(TEXTSERVICE_DIC_STEM);
+                BumpSettingsVersionInRegistry();
+                AcknowledgeSettingsVersion();
+            }
+            else
+            {
+                DIME_WARNING_LOG(L"SetupDictionaryFile: kept registry dictionary %s after a temporary failure", stem);
+            }
         }
         else
         {
@@ -3182,16 +3349,91 @@ static BOOL _FindConverter(_Out_writes_(cchOut) WCHAR* outPath, DWORD cchOut)
     return FALSE;
 }
 
+enum BinProbeResult
+{
+    BinProbeValid = 0,
+    BinProbeMissingOrInvalid,
+    BinProbeTransient,
+};
+
+// 轻量检查 .bin. 只有缺失或校验失败才应重建; 暂时读不出时保留原文件.
+static BinProbeResult ProbeBinaryDictionary(_In_ LPCWSTR binPath)
+{
+    if (!binPath || binPath[0] == L'\0')
+    {
+        return BinProbeMissingOrInvalid;
+    }
+
+    HANDLE hFile = CreateFileW(binPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE)
+    {
+        DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+        {
+            return BinProbeMissingOrInvalid;
+        }
+        return BinProbeTransient;
+    }
+
+    LARGE_INTEGER fileSize = {};
+    if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart < 0)
+    {
+        CloseHandle(hFile);
+        return BinProbeTransient;
+    }
+    // 空文件无法建立映射. 短于文件头同样是损坏, 不是暂时读不出, 应交由 .txt 重建.
+    if (static_cast<uint64_t>(fileSize.QuadPart) < DimeBinDict::kHeaderSize)
+    {
+        CloseHandle(hFile);
+        return BinProbeMissingOrInvalid;
+    }
+
+    HANDLE hMap = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (!hMap)
+    {
+        CloseHandle(hFile);
+        return BinProbeTransient;
+    }
+
+    const uint8_t* base = static_cast<const uint8_t*>(MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, 0));
+    if (!base)
+    {
+        CloseHandle(hMap);
+        CloseHandle(hFile);
+        return BinProbeTransient;
+    }
+
+    const uint64_t size = static_cast<uint64_t>(fileSize.QuadPart);
+    const DimeBinDict::Header* hdr = reinterpret_cast<const DimeBinDict::Header*>(base);
+    const bool valid = DimeBinDict::ValidateHeader(hdr, size) &&
+                       DimeBinDict::ValidatePoolContents(hdr, base, size);
+
+    UnmapViewOfFile(base);
+    CloseHandle(hMap);
+    CloseHandle(hFile);
+    return valid ? BinProbeValid : BinProbeMissingOrInvalid;
+}
+
 // Runs build_bindict.exe <txtPath> <binPath> synchronously. Concurrent callers
 // (x64/x86 sharing one dict) are serialized via a <binPath>.lock file.
-// Returns TRUE if a usable .bin exists afterwards (caller re-validates via IsBuilt).
-static BOOL _RunConverter(_In_ LPCWSTR txtPath, _In_ LPCWSTR binPath)
+// Ready: a valid .bin is in place. RetryLater: lock, start, or timeout failed.
+// GiveUp: the converter ran and did not produce a valid .bin, or it is missing.
+enum RunConverterResult
+{
+    RunConverterReady = 0,
+    RunConverterGiveUp,
+    RunConverterRetryLater,
+};
+
+// Does not delete the target name: PublishBinAtomically replaces it.
+static RunConverterResult _RunConverter(_In_ LPCWSTR txtPath, _In_ LPCWSTR binPath)
 {
     WCHAR lockPath[MAX_PATH] = {L'\0'};
     if (FAILED(StringCchCopy(lockPath, ARRAYSIZE(lockPath), binPath)) ||
         FAILED(StringCchCat(lockPath, ARRAYSIZE(lockPath), L".lock")))
     {
-        return FALSE;
+        return RunConverterGiveUp;
     }
 
     HANDLE hLock = CreateFileW(lockPath, GENERIC_READ | GENERIC_WRITE,
@@ -3199,67 +3441,91 @@ static BOOL _RunConverter(_In_ LPCWSTR txtPath, _In_ LPCWSTR binPath)
                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hLock == INVALID_HANDLE_VALUE)
     {
-        DIME_ERROR_LOG(L"_RunConverter: cannot create lock %s (err %lu)", lockPath, GetLastError());
-        return FALSE;
+        DWORD err = GetLastError();
+        DIME_ERROR_LOG(L"_RunConverter: cannot create lock %s (err %lu)", lockPath, err);
+        return (err == ERROR_SHARING_VIOLATION) ? RunConverterRetryLater : RunConverterGiveUp;
     }
 
     OVERLAPPED ov = {0};
+    RunConverterResult result = RunConverterGiveUp;
     if (LockFileEx(hLock, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ov))
     {
-        // We only reach here for a missing or invalid .bin; regenerate unconditionally
-        // after removing any stale/corrupt file.
-        DeleteFileW(binPath);
-
-        WCHAR converter[MAX_PATH] = {L'\0'};
-        if (_FindConverter(converter, ARRAYSIZE(converter)))
+        // 排队期间别的进程可能已经编译完成. 暂时读不出就先放过, 不要覆盖一份还打不开的文件.
+        BinProbeResult held = ProbeBinaryDictionary(binPath);
+        if (held == BinProbeValid)
         {
-            WCHAR cmdLine[MAX_PATH * 3] = {L'\0'};
-            if (SUCCEEDED(StringCchPrintf(cmdLine, ARRAYSIZE(cmdLine),
-                                          L"\"%s\" \"%s\" \"%s\"", converter, txtPath, binPath)))
-            {
-                STARTUPINFOW si = {sizeof(si)};
-                si.dwFlags = STARTF_USESHOWWINDOW;
-                si.wShowWindow = SW_HIDE;
-                PROCESS_INFORMATION pi = {0};
-                if (CreateProcessW(converter, cmdLine, nullptr, nullptr, FALSE,
-                                   CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
-                {
-                    if (WaitForSingleObject(pi.hProcess, 60000) == WAIT_TIMEOUT)
-                    {
-                        TerminateProcess(pi.hProcess, 1);
-                        DIME_ERROR_LOG(L"_RunConverter: build_bindict timed out for %s", txtPath);
-                    }
-                    else
-                    {
-                        DWORD exitCode = 1;
-                        GetExitCodeProcess(pi.hProcess, &exitCode);
-                        if (exitCode != 0)
-                        {
-                            DIME_ERROR_LOG(L"_RunConverter: build_bindict exited %lu (txt=%s)", exitCode, txtPath);
-                        }
-                    }
-                    CloseHandle(pi.hThread);
-                    CloseHandle(pi.hProcess);
-                }
-                else
-                {
-                    DIME_ERROR_LOG(L"_RunConverter: CreateProcess failed (err %lu) for %s", GetLastError(), converter);
-                }
-            }
+            result = RunConverterReady;
+        }
+        else if (held == BinProbeTransient)
+        {
+            result = RunConverterRetryLater;
         }
         else
         {
-            DIME_ERROR_LOG(L"_RunConverter: build_bindict.exe not found near DLL; cannot compile %s", txtPath);
+            BOOL timedOut = FALSE;
+            BOOL startFailed = FALSE;
+            WCHAR converter[MAX_PATH] = {L'\0'};
+            if (_FindConverter(converter, ARRAYSIZE(converter)))
+            {
+                WCHAR cmdLine[MAX_PATH * 3] = {L'\0'};
+                if (SUCCEEDED(StringCchPrintf(cmdLine, ARRAYSIZE(cmdLine),
+                                              L"\"%s\" \"%s\" \"%s\"", converter, txtPath, binPath)))
+                {
+                    STARTUPINFOW si = {sizeof(si)};
+                    si.dwFlags = STARTF_USESHOWWINDOW;
+                    si.wShowWindow = SW_HIDE;
+                    PROCESS_INFORMATION pi = {0};
+                    if (CreateProcessW(converter, cmdLine, nullptr, nullptr, FALSE,
+                                       CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+                    {
+                        if (WaitForSingleObject(pi.hProcess, 60000) == WAIT_TIMEOUT)
+                        {
+                            TerminateProcess(pi.hProcess, 1);
+                            timedOut = TRUE;
+                            DIME_ERROR_LOG(L"_RunConverter: build_bindict timed out for %s", txtPath);
+                        }
+                        else
+                        {
+                            DWORD exitCode = 1;
+                            GetExitCodeProcess(pi.hProcess, &exitCode);
+                            if (exitCode != 0)
+                            {
+                                DIME_ERROR_LOG(L"_RunConverter: build_bindict exited %lu (txt=%s)", exitCode, txtPath);
+                            }
+                        }
+                        CloseHandle(pi.hThread);
+                        CloseHandle(pi.hProcess);
+                    }
+                    else
+                    {
+                        startFailed = TRUE;
+                        DIME_ERROR_LOG(L"_RunConverter: CreateProcess failed (err %lu) for %s", GetLastError(), converter);
+                    }
+                }
+            }
+            else
+            {
+                DIME_ERROR_LOG(L"_RunConverter: build_bindict.exe not found near DLL; cannot compile %s", txtPath);
+            }
+            if (ProbeBinaryDictionary(binPath) == BinProbeValid)
+            {
+                result = RunConverterReady;
+            }
+            else if (timedOut || startFailed)
+            {
+                result = RunConverterRetryLater;
+            }
         }
         UnlockFileEx(hLock, 0, 1, 0, &ov);
     }
     else
     {
         DIME_ERROR_LOG(L"_RunConverter: cannot acquire lock %s (err %lu)", lockPath, GetLastError());
+        result = RunConverterRetryLater;
     }
     CloseHandle(hLock);
 
-    return (GetFileAttributes(binPath) != INVALID_FILE_ATTRIBUTES);
+    return result;
 }
 
 //+---------------------------------------------------------------------------
@@ -3270,16 +3536,24 @@ static BOOL _RunConverter(_In_ LPCWSTR txtPath, _In_ LPCWSTR binPath)
 //
 //----------------------------------------------------------------------------
 
-BOOL CCompositionProcessorEngine::_LoadDictionary(_In_ LPCWSTR pwszDicName, _In_ LPCWSTR pwszDir, size_t dirLen, _Out_ CFileMapping** ppFile, _Out_ CTableDictionaryEngine** ppEngine)
+BOOL CCompositionProcessorEngine::_LoadDictionary(_In_ LPCWSTR pwszDicName, _In_ LPCWSTR pwszDir, size_t dirLen, _Out_ CFileMapping** ppFile, _Out_ CTableDictionaryEngine** ppEngine, _Out_opt_ BOOL* pfTransient)
 {
     *ppFile = nullptr;
     *ppEngine = nullptr;
+    if (pfTransient)
+    {
+        *pfTransient = FALSE;
+    }
 
     size_t nameLen = wcslen(pwszDicName);
     size_t bufLen = dirLen + nameLen + 1;
     WCHAR* pwszPath = new (std::nothrow) WCHAR[bufLen];
     if (!pwszPath)
     {
+        if (pfTransient)
+        {
+            *pfTransient = TRUE;
+        }
         return FALSE;
     }
 
@@ -3291,20 +3565,46 @@ BOOL CCompositionProcessorEngine::_LoadDictionary(_In_ LPCWSTR pwszDicName, _In_
     WCHAR binPath[MAX_PATH] = {L'\0'};
     BOOL canBin = SUCCEEDED(StringCchCopyW(binPath, ARRAYSIZE(binPath), pwszPath)) &&
                   _ReplaceExtensionWithBin(binPath);
-
-    if (canBin && _TryLoadBinary(binPath, ppFile, ppEngine))
+    if (!canBin)
     {
+        DIME_ERROR_LOG(L"_LoadDictionary: dictionary path too long: %s", pwszPath);
         delete [] pwszPath;
-        return TRUE;
+        return FALSE;
     }
 
-    // No valid .bin: invoke the shipped converter (txt -> bin) and load the result.
-    // The binary dictionary is the single runtime source of truth; we deliberately
-    // do NOT fall back to the raw text index. If the text source is missing too,
-    // the dictionary is simply unavailable this session.
-    if (canBin && GetFileAttributes(pwszPath) != INVALID_FILE_ATTRIBUTES)
+    // 有效文件直接加载. 映射或分配失败不重建, 避免删掉一份好的 .bin.
+    BinProbeResult probe = ProbeBinaryDictionary(binPath);
+    if (probe == BinProbeValid)
     {
-        if (_RunConverter(pwszPath, binPath) &&
+        if (_TryLoadBinary(binPath, ppFile, ppEngine))
+        {
+            delete [] pwszPath;
+            return TRUE;
+        }
+        DIME_ERROR_LOG(L"_LoadDictionary: .bin is valid but could not be mapped: %s", binPath);
+        delete [] pwszPath;
+        if (pfTransient)
+        {
+            *pfTransient = TRUE;
+        }
+        return FALSE;
+    }
+    if (probe == BinProbeTransient)
+    {
+        DIME_ERROR_LOG(L"_LoadDictionary: .bin exists but cannot be read, not rebuilding: %s", binPath);
+        delete [] pwszPath;
+        if (pfTransient)
+        {
+            *pfTransient = TRUE;
+        }
+        return FALSE;
+    }
+
+    // 缺失或校验失败: 有 .txt 才现场编译. 不回退文本索引.
+    if (GetFileAttributes(pwszPath) != INVALID_FILE_ATTRIBUTES)
+    {
+        RunConverterResult converted = _RunConverter(pwszPath, binPath);
+        if (converted == RunConverterReady &&
             _TryLoadBinary(binPath, ppFile, ppEngine))
         {
             delete [] pwszPath;
@@ -3312,10 +3612,23 @@ BOOL CCompositionProcessorEngine::_LoadDictionary(_In_ LPCWSTR pwszDicName, _In_
         }
         DIME_ERROR_LOG(L"_LoadDictionary: conversion failed to produce a usable .bin for %s", pwszPath);
         delete [] pwszPath;
+        // 超时, 进程没拉起来, 或编出来却映射不上: 不要把用户的码表选择改掉.
+        // 转换器明确失败 (GiveUp) 才允许回退并写入注册表.
+        if (pfTransient)
+        {
+            *pfTransient = (converted != RunConverterGiveUp) ? TRUE : FALSE;
+        }
         return FALSE;
     }
 
-    DIME_ERROR_LOG(L"_LoadDictionary: no dictionary available (missing both .bin and .txt): %s", pwszPath);
+    if (GetFileAttributes(binPath) != INVALID_FILE_ATTRIBUTES)
+    {
+        DIME_ERROR_LOG(L"_LoadDictionary: .bin is invalid and .txt is missing: %s", pwszPath);
+    }
+    else
+    {
+        DIME_ERROR_LOG(L"_LoadDictionary: no dictionary available (missing both .bin and .txt): %s", pwszPath);
+    }
     delete [] pwszPath;
     return FALSE;
 }
@@ -3355,7 +3668,8 @@ BOOL CCompositionProcessorEngine::_TryLoadBinary(_In_ LPCWSTR pwszBinPath,
         return FALSE;
     }
     pBinFile->SetRawMode(TRUE);
-    // FILE_SHARE_DELETE: 允许 updater 在 IME 仍 map 时 rename/删除旧 .bin (方案 2).
+    // FILE_SHARE_DELETE: 允许 build_bindict 用 MOVEFILE_REPLACE_EXISTING 换掉仍被映射的 .bin.
+    // 不要 DeleteFile 这个名字, 否则会变成 delete-pending, 新文件发不出去.
     if (!pBinFile->CreateFile(pwszBinPath, GENERIC_READ, OPEN_EXISTING,
                               FILE_SHARE_READ | FILE_SHARE_DELETE))
     {
@@ -3536,9 +3850,14 @@ void CCompositionProcessorEngine::NotifyInputModeChanged(_In_ ITfThreadMgr *pThr
     // Persist the committed input-mode settings to the registry so they
     // survive input-method switching. Only save while in Chinese mode
     // (keyboard open) to avoid persisting the temporary English-mode override.
+    // 快照恢复会把 compartment 设回用户选择, 注册表里已经是这份选择, 不再写一次.
     BOOL isOpen = FALSE;
     CCompartment CompartmentKeyboardOpen(pThreadMgr, _tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-    if (SUCCEEDED(CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen)) && isOpen)
+    if (_restoringImeModeSnapshot)
+    {
+        DIME_DEBUG_LOG(L"NotifyInputModeChanged skip save (restoring snapshot)");
+    }
+    else if (SUCCEEDED(CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen)) && isOpen)
     {
         BOOL isFullWidth = FALSE;
         BOOL isChinesePunctuation = FALSE;
@@ -3766,9 +4085,11 @@ void CCompositionProcessorEngine::SyncInputModeLayoutForKeyboardOpen(_In_ ITfThr
     }
     else if (_imeModeSnapshotValid)
     {
+        _restoringImeModeSnapshot = TRUE;
         compartmentFullWidth._SetCompartmentBOOL(_imeModeSnapshotFullWidth);
         compartmentPunctuation._SetCompartmentBOOL(_imeModeSnapshotChinesePunctuation);
         _imeModeSnapshotValid = FALSE;
+        _restoringImeModeSnapshot = FALSE;
     }
 }
 
@@ -4170,7 +4491,7 @@ void CCompositionProcessorEngine::GetPreviewCandidateList(_In_z_ LPCWSTR key, _I
         }
     }
 
-    _ExpandCmdCandidates(pList);
+    _ExpandCmdCandidates(pList, TRUE);
 }
 
 void CCompositionProcessorEngine::SetDefaultCandidateTextFont()
@@ -4330,7 +4651,7 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed(UINT uCode, _In_reads_(1) WCH
     // Shift+; produces ':' and must NOT enter English mode: let it fall through
     // to punctuation / full-half-width handling so the colon is committed directly.
     //
-    if (!_isEnglishInput && _keystrokeBuffer.GetLength() == 0 &&
+    if (!_isEnglishInput && !_isPinyinInput && _keystrokeBuffer.GetLength() == 0 &&
         uCode == VK_OEM_1 && pwch && *pwch == L';' &&
         (fComposing || candidateMode == CANDIDATE_NONE))
     {
@@ -4349,7 +4670,7 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed(UINT uCode, _In_reads_(1) WCH
     // eat it here and route it to the composing handler, which turns on English
     // mode and seeds the buffer with the typed capital.
     //
-    if (!_isEnglishInput && _keystrokeBuffer.GetLength() == 0 &&
+    if (!_isEnglishInput && !_isPinyinInput && _keystrokeBuffer.GetLength() == 0 &&
         pwch && *pwch >= L'A' && *pwch <= L'Z' &&
         (GetKeyState(VK_SHIFT) & 0x8000) &&
         (fComposing || candidateMode == CANDIDATE_NONE))
@@ -4357,7 +4678,7 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed(UINT uCode, _In_reads_(1) WCH
         if (pKeyState)
         {
             pKeyState->Category = CATEGORY_COMPOSING;
-            pKeyState->Function = FUNCTION_INPUT;
+            pKeyState->Function = FUNCTION_INPUT_SHIFT_ENGLISH;
         }
         return TRUE;
     }
@@ -4390,6 +4711,22 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed(UINT uCode, _In_reads_(1) WCH
                 return FALSE;
             }
         }
+    }
+
+    // 组字已被宿主结束时 fComposing 为假, 但编码或临时拼音还在. 退格仍要删码或退出模式.
+    // 候选原文/短语/联想的退格是取消, 不在这里截走.
+    if (uCode == VK_BACK &&
+        candidateMode != CANDIDATE_ORIGINAL &&
+        candidateMode != CANDIDATE_PHRASE &&
+        candidateMode != CANDIDATE_WITH_NEXT_COMPOSITION &&
+        (_keystrokeBuffer.GetLength() > 0 || _isPinyinInput))
+    {
+        if (pKeyState)
+        {
+            pKeyState->Category = CATEGORY_COMPOSING;
+            pKeyState->Function = FUNCTION_BACKSPACE;
+        }
+        return TRUE;
     }
 
     // z 模式纯数字: 数字键继续输入 (不用于选词), 候选为各种数字形式.
@@ -4551,10 +4888,12 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed(UINT uCode, _In_reads_(1) WCH
             {
                 if (candidateMode == CANDIDATE_WITH_NEXT_COMPOSITION)
                 {
+                    // 联想基词已经写进组字范围. Esc 撤销这段词, 与退格一致.
+                    // 接着打字母仍走输入路径, 保留基词.
                     if (pKeyState)
                     {
-                        pKeyState->Category = CATEGORY_INVOKE_COMPOSITION_EDIT_SESSION;
-                        pKeyState->Function = FUNCTION_FINALIZE_TEXTSTORE;
+                        pKeyState->Category = CATEGORY_COMPOSING;
+                        pKeyState->Function = FUNCTION_CANCEL;
                     }
                     return TRUE;
                 }

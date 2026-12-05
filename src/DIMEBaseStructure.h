@@ -64,7 +64,10 @@ enum KEYSTROKE_FUNCTION
     FUNCTION_DOUBLE_SINGLE_BYTE,
 
     // Function Punctuation
-    FUNCTION_PUNCTUATION
+    FUNCTION_PUNCTUATION,
+
+    // 空缓冲 Shift+大写进入临时英文. 吃键时判定, 编辑会话里不再读键盘.
+    FUNCTION_INPUT_SHIFT_ENGLISH
 };
 
 //---------------------------------------------------------------------

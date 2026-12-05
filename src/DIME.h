@@ -103,6 +103,8 @@ public:
     void _SetComposition(_In_ ITfComposition *pComposition);
     HRESULT _StartCompositionAt(TfEditCookie ec, _In_ ITfContext *pContext);
     void _TerminateComposition(TfEditCookie ec, _In_ ITfContext *pContext, BOOL isCalledFromDeactivate = FALSE);
+    // pTarget 必须仍是当前组字, 否则直接返回. 供异步结束会话使用, 避免拆掉后来新起的组字.
+    void _TerminateCompositionIfCurrent(TfEditCookie ec, _In_ ITfContext *pContext, _In_opt_ ITfComposition *pTarget);
     // pTarget 是排队时的组字. orphaned 表示成员指针已经摘掉, 对不上时只结束这一段并还掉引用.
     // clearText 是排队前的 _wroteCompositionText, 只用于 orphaned 分支清临时文本.
     void _TerminateCompositionCancel(TfEditCookie ec, _In_ ITfContext *pContext, _In_opt_ ITfComposition *pTarget, BOOL orphaned, BOOL clearText);
@@ -128,7 +130,8 @@ public:
     HRESULT _HandleCancel(TfEditCookie ec, _In_ ITfContext *pContext);
 
     // key event handlers for composition object.
-    HRESULT _HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContext, WCHAR wch);
+    // enterShiftEnglish: 吃键时已确认是空缓冲 Shift+大写, 会话内进入临时英文.
+    HRESULT _HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContext, WCHAR wch, BOOL enterShiftEnglish = FALSE);
     HRESULT _HandleCompositionFinalize(TfEditCookie ec, _In_ ITfContext *pContext, BOOL fCandidateList);
     HRESULT _HandleCompositionFinalizeRaw(TfEditCookie ec, _In_ ITfContext *pContext);
     HRESULT _HandleCompositionConvert(TfEditCookie ec, _In_ ITfContext *pContext, BOOL isWildcardSearch);
@@ -163,7 +166,8 @@ public:
 private:
     // functions for the composition object.
     HRESULT _HandleCompositionInputWorker(_In_ CCompositionProcessorEngine *pCompositionProcessorEngine, TfEditCookie ec, _In_ ITfContext *pContext);
-    HRESULT _CreateAndStartCandidate(_In_ CCompositionProcessorEngine *pCompositionProcessorEngine, TfEditCookie ec, _In_ ITfContext *pContext);
+    // ensureComposition 为 FALSE 时只补候选窗, 不再起新组字 (宿主回调里避免空组字递归被结束).
+    HRESULT _CreateAndStartCandidate(_In_ CCompositionProcessorEngine *pCompositionProcessorEngine, TfEditCookie ec, _In_ ITfContext *pContext, BOOL ensureComposition = TRUE);
     HRESULT _HandleCandidateWorker(TfEditCookie ec, _In_ ITfContext *pContext);
 
     void _StartComposition(_In_ ITfContext *pContext);

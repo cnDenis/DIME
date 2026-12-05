@@ -111,8 +111,9 @@ static_assert(sizeof(ReverseEntry) == 16, "DimeBinDict::ReverseEntry must be 16 
 
 // Lightweight header sanity check shared by the runtime loader. Verifies magic,
 // version, endianness flag, stride fields, and that every declared section lies
-// within [0, fileSize]. Does NOT validate source size/mtime (that is the
-// caller's staleness check) nor the string pool contents.
+// within [0, fileSize]. sourceSize / sourceMtime* are build provenance only;
+// the loader does not compare them. After editing a .txt, run build_bindict
+// again. String pool contents are checked by ValidatePoolContents.
 inline bool ValidateHeader(const Header* h, uint64_t fileSize)
 {
     if (!h)

@@ -28,17 +28,33 @@
 class CEndCompositionEditSession : public CEditSessionBase
 {
 public:
-    CEndCompositionEditSession(_In_ CDIME *pTextService, _In_ ITfContext *pContext) : CEditSessionBase(pTextService, pContext)
+    CEndCompositionEditSession(_In_ CDIME *pTextService, _In_ ITfContext *pContext, _In_opt_ ITfComposition *pComposition)
+        : CEditSessionBase(pTextService, pContext), _pComposition(pComposition)
     {
+        if (_pComposition)
+        {
+            _pComposition->AddRef();
+        }
+    }
+
+    ~CEndCompositionEditSession()
+    {
+        if (_pComposition)
+        {
+            _pComposition->Release();
+            _pComposition = nullptr;
+        }
     }
 
     // ITfEditSession
     STDMETHODIMP DoEditSession(TfEditCookie ec)
     {
-        _pTextService->_TerminateComposition(ec, _pContext, TRUE);
+        _pTextService->_TerminateCompositionIfCurrent(ec, _pContext, _pComposition);
         return S_OK;
     }
 
+private:
+    ITfComposition* _pComposition;
 };
 
 class CCancelCompositionEditSession : public CEditSessionBase
@@ -110,26 +126,39 @@ void CDIME::_TerminateComposition(TfEditCookie ec, _In_ ITfContext *pContext, BO
             _pContext->Release();
             _pContext = nullptr;
         }
+
+        // 只清这份组字的模式. 组字已经没了 (或已经换成新的) 时不要动当前拼音/英文.
+        _wroteCompositionText = FALSE;
+
+        if (_pCompositionProcessorEngine)
+        {
+            _pCompositionProcessorEngine->SetPinyinInput(FALSE);
+            _pCompositionProcessorEngine->SetEnglishInput(FALSE);
+        }
     }
+}
 
-    _wroteCompositionText = FALSE;
-
-    if (_pCompositionProcessorEngine)
+void CDIME::_TerminateCompositionIfCurrent(TfEditCookie ec, _In_ ITfContext *pContext, _In_opt_ ITfComposition *pTarget)
+{
+    if (pTarget == nullptr || _pComposition != pTarget)
     {
-        _pCompositionProcessorEngine->SetPinyinInput(FALSE);
+        DIME_DEBUG_LOG(L"end session stale");
+        return;
     }
+
+    _TerminateComposition(ec, pContext, TRUE);
 }
 //
 //----------------------------------------------------------------------------
 
 void CDIME::_EndComposition(_In_opt_ ITfContext *pContext)
 {
-    if (!pContext)
+    if (!pContext || _pComposition == nullptr)
     {
         return;
     }
 
-    CEndCompositionEditSession *pEditSession = new (std::nothrow) CEndCompositionEditSession(this, pContext);
+    CEndCompositionEditSession *pEditSession = new (std::nothrow) CEndCompositionEditSession(this, pContext, _pComposition);
     HRESULT hr = S_OK;
 
     if (nullptr != pEditSession)
@@ -210,6 +239,7 @@ void CDIME::_TerminateCompositionCancel(TfEditCookie ec, _In_ ITfContext *pConte
     if (_pCompositionProcessorEngine)
     {
         _pCompositionProcessorEngine->SetPinyinInput(FALSE);
+        _pCompositionProcessorEngine->SetEnglishInput(FALSE);
     }
 }
 

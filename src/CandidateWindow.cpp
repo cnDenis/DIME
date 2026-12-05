@@ -336,18 +336,14 @@ void CCandidateWindow::_ResizeWindow()
         }
     }
 
-    SIZE size = {0, 0};
-
-    _cxTitle = max(_cxTitle, size.cx + 2 * GetSystemMetrics(SM_CXFRAME));
-
-    // In temporary English mode the encoding area can hold up to 32 characters,
-    // so widen the window to fit the typed text instead of clipping it.
+    // 每次从基准宽度重算. 临时英文加宽后退出时要缩回去, 不能用上一帧的 _cxTitle 当下限.
     // Width is authored at 125% (CAND_WINDOW_WIDTH_PX); scale like _cyRow so
     // high-DPI displays stay proportional to the font instead of looking skinny.
     int baseWidth = (_wndWidth > 0) ? static_cast<int>(_wndWidth) : CAND_WINDOW_WIDTH_PX;
     int minWidth = static_cast<int>(baseWidth * (static_cast<float>(dpi) / DIME_REFERENCE_DPI) + 0.5f);
     if (_isEnglishMode && _keystrokeCodeLen > 0)
     {
+        // 临时英文最多 32 字, 按平均字宽加宽, 避免裁切.
         int needed = _TextMetric.tmAveCharWidth * (static_cast<int>(_keystrokeCodeLen) + 2)
             + 2 * GetSystemMetrics(SM_CXFRAME);
         if (needed > minWidth)
@@ -355,7 +351,7 @@ void CCandidateWindow::_ResizeWindow()
             minWidth = needed;
         }
     }
-    _cxTitle = max(_cxTitle, minWidth);
+    _cxTitle = minWidth;
 
     int candidateListPageCnt = _IsActiveInputLayout() ? static_cast<int>(_pIndexRange->Count()) : 0;
     int encodingRows = (_IsActiveInputLayout() ? 1 : 0);
@@ -544,15 +540,9 @@ LRESULT CALLBACK CCandidateWindow::_WindowProcCallback(_In_ HWND wndHandle, UINT
         return 0;
 
     case WM_SETCURSOR:
-        {
-            POINT cursorPoint;
-
-            GetCursorPos(&cursorPoint);
-            MapWindowPoints(NULL, wndHandle, &cursorPoint, 1);
-
-            // handle mouse message
-            _HandleMouseMsg(HIWORD(lParam), cursorPoint);
-        }
+        // 只设箭头光标. 右键菜单走下面的 WM_RBUTTONUP, 不在这里弹
+        // (本消息的高字就是随后的鼠标消息, 在这里弹会和抬起各走一次).
+        SetCursor(LoadCursor(nullptr, IDC_ARROW));
         return 1;
 
     case WM_MOUSEMOVE:
@@ -883,6 +873,53 @@ void CCandidateWindow::ClearStatusIconCache()
 //
 //----------------------------------------------------------------------------
 
+// 标题行右侧图标区的左边界. 英文态不画图标, 返回右边缘.
+// 常/全 取两者较宽的一个, 切换时编码裁切位置不变.
+static int StatusIconsLeftEdge(_In_ HDC dcHandle, int iconSize, _In_ const RECT *prc, BOOL isEnglishMode)
+{
+    if (prc == nullptr)
+    {
+        return 0;
+    }
+    if (isEnglishMode)
+    {
+        return prc->right;
+    }
+
+    const int iconGap = static_cast<int>(4.0f * static_cast<float>(iconSize) / 16.0f + 0.5f);
+    const int rightMargin = CANDWND_BORDER_WIDTH + 2;
+    int tagWidth = iconSize;
+
+    LOGFONTW lf = {};
+    if (Global::defaultlFontHandle != nullptr)
+    {
+        GetObjectW(Global::defaultlFontHandle, sizeof(lf), &lf);
+    }
+    lf.lfHeight = -iconSize;
+    lf.lfWidth = 0;
+    HFONT hTag = CreateFontIndirectW(&lf);
+    if (hTag != nullptr)
+    {
+        HFONT hOld = (HFONT)SelectObject(dcHandle, hTag);
+        if (hOld != nullptr)
+        {
+            SIZE sz = {};
+            if (GetTextExtentPoint32(dcHandle, L"常", 1, &sz) && sz.cx > tagWidth)
+            {
+                tagWidth = sz.cx;
+            }
+            if (GetTextExtentPoint32(dcHandle, L"全", 1, &sz) && sz.cx > tagWidth)
+            {
+                tagWidth = sz.cx;
+            }
+            SelectObject(dcHandle, hOld);
+        }
+        DeleteObject(hTag);
+    }
+
+    return prc->right - (rightMargin + tagWidth + iconGap + iconSize + iconGap + iconSize);
+}
+
 void CCandidateWindow::_DrawStatusIcons(_In_ HDC dcHandle, _In_ RECT *prc)
 {
     // In temporary English mode the status icons are hidden; the "英" tag on
@@ -982,6 +1019,9 @@ void CCandidateWindow::_DrawHeaderRow(_In_ HDC dcHandle, _In_ RECT *prc)
         ExtTextOut(dcHandle, tagX, rcRow.top + cyOffset, ETO_OPAQUE, &rcTag, L"英", 1, NULL);
     }
 
+    // 非英文态右侧有图标, 编码画到图标左侧为止, 避免长拼音压在图标上.
+    const int iconsLeft = StatusIconsLeftEdge(dcHandle, _iconSize, &rcRow, _isEnglishMode);
+
     if (_hasPinyinPrefixZ || _keystrokeCodeLen > 0)
     {
         int drawX = prc->left + textLeft;
@@ -996,14 +1036,22 @@ void CCandidateWindow::_DrawHeaderRow(_In_ HDC dcHandle, _In_ RECT *prc)
             RECT rcZ = rcRow;
             rcZ.left = drawX;
             rcZ.right = drawX + zSize.cx;
+            if (rcZ.right > iconsLeft)
+            {
+                rcZ.right = iconsLeft;
+            }
             SetTextColor(dcHandle, CANDWND_PINYIN_PREFIX_COLOR);
-            ExtTextOut(dcHandle, drawX, rcRow.top + cyOffset, ETO_OPAQUE, &rcZ, &prefixZ, 1, NULL);
+            ExtTextOut(dcHandle, drawX, rcRow.top + cyOffset, ETO_OPAQUE | ETO_CLIPPED, &rcZ, &prefixZ, 1, NULL);
             drawX += zSize.cx;
         }
 
         RECT rcText = rcRow;
         rcText.left = drawX;
-        rcText.right = prc->right;
+        rcText.right = iconsLeft;
+        if (rcText.right < rcText.left)
+        {
+            rcText.right = rcText.left;
+        }
 
         if (_keystrokeCodeLen > 0)
         {
@@ -1016,11 +1064,11 @@ void CCandidateWindow::_DrawHeaderRow(_In_ HDC dcHandle, _In_ RECT *prc)
             }
 
             SetTextColor(dcHandle, CANDWND_NUM_COLOR);
-            ExtTextOut(dcHandle, drawX, rcRow.top + cyOffset, ETO_OPAQUE, &rcText, drawKey, (DWORD)_keystrokeCodeLen, NULL);
+            ExtTextOut(dcHandle, drawX, rcRow.top + cyOffset, ETO_OPAQUE | ETO_CLIPPED, &rcText, drawKey, (DWORD)_keystrokeCodeLen, NULL);
         }
         else
         {
-            ExtTextOut(dcHandle, drawX, rcRow.top + cyOffset, ETO_OPAQUE, &rcText, L"", 0, NULL);
+            ExtTextOut(dcHandle, drawX, rcRow.top + cyOffset, ETO_OPAQUE | ETO_CLIPPED, &rcText, L"", 0, NULL);
         }
     }
 

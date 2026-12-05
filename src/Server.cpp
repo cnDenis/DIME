@@ -189,7 +189,11 @@ void FreeGlobalObjects(void)
         }
     }
 
-    DeleteObject(Global::defaultlFontHandle);
+    if (Global::defaultlFontHandle != nullptr)
+    {
+        DeleteObject(Global::defaultlFontHandle);
+        Global::defaultlFontHandle = nullptr;
+    }
     CCandidateWindow::ClearStatusIconCache();
 }
 

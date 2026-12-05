@@ -66,9 +66,23 @@ DIME_MENU_CMD DimeShowImeContextMenu(_In_ HWND hwnd, _In_ POINT screenPt, BOOL i
         int menuH = count * itemH + 2 * border;
         x = pAnchorRect->left;
         y = pAnchorRect->top - menuH;
-        if (y < 0)
+
+        // 用锚点所在显示器的工作区判断上方是否放得下. y < 0 会把主屏上方的副屏误判成没空间.
+        RECT work = {0, 0, 0, 0};
+        HMONITOR monitor = MonitorFromRect(pAnchorRect, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO info = {};
+        info.cbSize = sizeof(info);
+        if (monitor != nullptr && GetMonitorInfo(monitor, &info))
         {
-            y = pAnchorRect->top;   // not enough room above: fall back below
+            work = info.rcWork;
+        }
+        else
+        {
+            SystemParametersInfo(SPI_GETWORKAREA, 0, &work, 0);
+        }
+        if (y < work.top)
+        {
+            y = pAnchorRect->bottom;   // 上方放不下: 改到状态栏下方, 避免盖住它
         }
     }
 

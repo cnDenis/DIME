@@ -12,6 +12,12 @@
 // Callback fired when the user clicks one of the clickable status segments.
 typedef void (*STATUSWNDCALLBACK)(void *pv, int item);
 
+// 进程级前台钩子投递到状态栏所属线程: 刷新状态栏, 或在装钩线程退出后重新装钩.
+#define WM_DIME_REFRESH_STATUS   (WM_APP + 1)
+#define WM_DIME_INSTALL_FOREHOOK (WM_APP + 2)
+
+void DimeOnStatusHookMessage(void* textService, UINT uMsg);
+
 // The three clickable segments of the floating status bar.
 enum STATUS_ITEM
 {
@@ -66,7 +72,7 @@ private:
     void _DrawItem(_In_ HDC dcHandle, int item, _In_opt_ HICON hIcon, _In_opt_ LPCWSTR pszText, _In_ RECT *prc);
 
     // Position persistence (HKCU\Software\DIME).
-    void _LoadPosition(_Out_ int &x, _Out_ int &y);
+    BOOL _LoadPosition(_Out_ int &x, _Out_ int &y);
     void _SavePosition();
     BOOL _IsOnAnyMonitor(int x, int y, int w, int h) const;
     void _SnapToEdges(_Inout_ int &x, _Inout_ int &y, int w, int h);
@@ -89,6 +95,7 @@ private:
     RECT _rcIcon;
     RECT _rcItems[STATUS_ITEM_COUNT];
     int  _hoverItem;
+    BOOL _trackingMouse;
 
     BOOL _isHiddenByUser = FALSE;   // user chose to hide via the context menu
     BYTE _opacityAlpha = 255;       // SetLayeredWindowAttributes alpha (255=不透明)

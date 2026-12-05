@@ -98218,10 +98218,4 @@
 "ZZRQ"="CMD:DATE"
 "ZZSJ"="CMD:TIME"
 "ZZXS"="CMD:NOW"
-"ZZYW"="CMD:ENG"��
- 
- " W E E K " = " C M D : W E E K " 
- 
- " Z Z X Q " = " C M D : W E E K " 
- 
- 
+"ZZYW"="CMD:ENG"

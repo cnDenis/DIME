@@ -58,8 +58,7 @@ STDAPI CDIME::OnCompositionTerminated(TfEditCookie ecWrite, _In_ ITfComposition 
 
     _RemoveDummyCompositionForComposing(ecWrite, pComposition);
 
-    _EndComposition(_pContext);
-
+    // 宿主已经结束了这份组字, 成员指针也已摘掉. 再排队结束会话会在新组字上迟到.
     _DeleteCandidateList(FALSE, pContext);
 
     if (pContext)
@@ -84,8 +83,19 @@ BOOL CDIME::_IsComposing()
 
 BOOL CDIME::IsCandidateListActive()
 {
-    return _pCompositionProcessorEngine != nullptr &&
-        _pCompositionProcessorEngine->GetVirtualKeyLength() > 0;
+    if (_pCompositionProcessorEngine == nullptr)
+    {
+        return FALSE;
+    }
+
+    if (_pCompositionProcessorEngine->GetVirtualKeyLength() > 0)
+    {
+        return TRUE;
+    }
+
+    // 空缓冲的临时拼音/英文仍有模式和指示窗. 宿主结束空组字时要保留, 不要走完整拆除.
+    return _pCompositionProcessorEngine->IsPinyinInput() ||
+        _pCompositionProcessorEngine->IsEnglishInput();
 }
 
 //+---------------------------------------------------------------------------

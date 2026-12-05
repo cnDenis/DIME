@@ -46,10 +46,29 @@ CEnumTfCandidates::CEnumTfCandidates(_In_ const CDIMEArray<ITfCandidateString*> 
     _refCount = 0;
     _rgelm = rgelm;
     _currentCandidateStrIndex = currentNum;
+
+    // 枚举器必须独立持有元素, 源列表先释放时 Next 不能碰到悬垂指针.
+    for (UINT i = 0; i < _rgelm.Count(); i++)
+    {
+        ITfCandidateString** ppCandStr = _rgelm.GetAt(i);
+        if (ppCandStr && *ppCandStr)
+        {
+            (*ppCandStr)->AddRef();
+        }
+    }
 }
 
 CEnumTfCandidates::~CEnumTfCandidates()
 {
+    for (UINT i = 0; i < _rgelm.Count(); i++)
+    {
+        ITfCandidateString** ppCandStr = _rgelm.GetAt(i);
+        if (ppCandStr && *ppCandStr)
+        {
+            (*ppCandStr)->Release();
+            *ppCandStr = nullptr;
+        }
+    }
 }
 
 //
@@ -101,16 +120,25 @@ STDMETHODIMP_(ULONG) CEnumTfCandidates::Release()
 STDMETHODIMP CEnumTfCandidates::Next(ULONG ulCount, _Out_ ITfCandidateString **ppObj, _Out_ ULONG *pcFetched)
 {
     ULONG fetched = 0;
-    if (ppObj == nullptr)
+    if (ulCount > 1 && pcFetched == nullptr)
     {
         return E_INVALIDARG;
     }
-    *ppObj = nullptr;
+    if (ulCount > 0 && ppObj == nullptr)
+    {
+        return E_INVALIDARG;
+    }
 
     while ((fetched < ulCount) && (_currentCandidateStrIndex < _rgelm.Count()))
     {
-        *ppObj = *_rgelm.GetAt(_currentCandidateStrIndex);
+        ITfCandidateString** ppCandStr = _rgelm.GetAt(_currentCandidateStrIndex);
         _currentCandidateStrIndex++;
+        if (!ppCandStr || !*ppCandStr)
+        {
+            continue;
+        }
+        (*ppCandStr)->AddRef();
+        ppObj[fetched] = *ppCandStr;
         fetched++;
     }
 

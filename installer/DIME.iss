@@ -86,6 +86,11 @@ UninstallNotFound=未找到卸载程序, 请到「设置 → 应用」中卸载 
 ; 仅升级时出现; 默认勾选, 避免覆盖用户改过的码表
 Name: preserveDict; Description: "{cm:TaskPreserveDict}"; Flags: checkedonce; Check: IsUpgrade
 
+[Dirs]
+; 现场编译在 dict\ 写入 .bin / .lock / .tmp. 默认装在 Program Files 下,
+; 不授权时普通用户进程无法补齐缺失的 .bin.
+Name: "{app}\dict"; Permissions: users-modify
+
 [Files]
 ; restartreplace: if the DLL is locked (e.g. loaded by ctfmon / an IME host),
 ; defer the replacement to the next reboot instead of showing a "file in use"

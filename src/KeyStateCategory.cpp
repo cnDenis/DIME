@@ -83,6 +83,7 @@ HRESULT CKeyStateCategory::KeyStateHandler(KEYSTROKE_FUNCTION function, KeyHandl
     switch(function)
     {
     case FUNCTION_INPUT:
+    case FUNCTION_INPUT_SHIFT_ENGLISH:
         return HandleKeyInput(dto);
 
     case FUNCTION_FINALIZE_TEXTSTORE_AND_INPUT:
@@ -237,7 +238,8 @@ CKeyStateComposing::CKeyStateComposing(_In_ CDIME *pTextService) : CKeyStateCate
 
 HRESULT CKeyStateComposing::HandleKeyInput(KeyHandlerEditSessionDTO dto)
 {
-    return _pTextService->_HandleCompositionInput(dto.ec, dto.pContext, dto.wch);
+    return _pTextService->_HandleCompositionInput(dto.ec, dto.pContext, dto.wch,
+        dto.arrowKey == FUNCTION_INPUT_SHIFT_ENGLISH);
 }
 
 HRESULT CKeyStateComposing::HandleKeyFinalizeTextStoreAndInput(KeyHandlerEditSessionDTO dto)
