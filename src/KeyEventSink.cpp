@@ -86,6 +86,13 @@ BOOL CDIME::_IsKeyEaten(_In_ ITfContext *pContext, UINT codeIn, _Out_ UINT *pCod
         *pwch = L'\0';
     }
 
+    // Shift 本身只更新修饰键状态, 不切换中英文, 也不打断组字.
+    // Shift+字母和 Shift+空格由组合中的另一个按键处理.
+    if (codeIn == VK_SHIFT || codeIn == VK_LSHIFT || codeIn == VK_RSHIFT)
+    {
+        return FALSE;
+    }
+
     // if the keyboard is disabled, we don't eat keys.
     if (_IsKeyboardDisabled())
     {
@@ -239,6 +246,21 @@ WCHAR CDIME::ConvertVKey(UINT code)
         return 0;
     }
 
+    // 仅清理 ToUnicode 的本地副本, 避免切窗前残留的 Ctrl 生成控制符,
+    // 或残留的 Shift 把普通字母转换为大写. 保留 CapsLock 等切换位.
+    const auto clearReleased = [&](UINT mask, UINT key, UINT left, UINT right)
+    {
+        if (!(Global::ModifiersValue & mask))
+        {
+            abKbdState[key] &= 0x7f;
+            abKbdState[left] &= 0x7f;
+            abKbdState[right] &= 0x7f;
+        }
+    };
+    clearReleased(TF_MOD_CONTROL, VK_CONTROL, VK_LCONTROL, VK_RCONTROL);
+    clearReleased(TF_MOD_SHIFT, VK_SHIFT, VK_LSHIFT, VK_RSHIFT);
+    clearReleased(TF_MOD_ALT, VK_MENU, VK_LMENU, VK_RMENU);
+
     //
     // Map virtual key to character code
     //
@@ -317,7 +339,8 @@ BOOL CDIME::_IsKeyboardDisabled()
 
 STDAPI CDIME::OnSetFocus(BOOL fForeground)
 {
-	fForeground;
+    (void)fForeground;
+    Global::ResetModifiers();
 
     return S_OK;
 }

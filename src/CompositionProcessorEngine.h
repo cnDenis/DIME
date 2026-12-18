@@ -318,7 +318,6 @@ private:
         LPCWSTR Description;
     };
 
-    XPreservedKey _PreservedKey_IMEMode;
     XPreservedKey _PreservedKey_DoubleSingleByte;
     XPreservedKey _PreservedKey_Punctuation;
     XPreservedKey _PreservedKey_OnlyCommon;   // Ctrl+M: toggle "only common characters"

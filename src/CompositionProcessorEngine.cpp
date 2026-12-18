@@ -176,7 +176,6 @@ CCompositionProcessorEngine::~CCompositionProcessorEngine()
     // XPreservedKey dtor must not CoCreate a different ThreadMgr.
     if (_pThreadMgr)
     {
-        _PreservedKey_IMEMode.UninitPreservedKey(_pThreadMgr);
         _PreservedKey_DoubleSingleByte.UninitPreservedKey(_pThreadMgr);
         _PreservedKey_Punctuation.UninitPreservedKey(_pThreadMgr);
         _PreservedKey_OnlyCommon.UninitPreservedKey(_pThreadMgr);
@@ -1720,7 +1719,6 @@ void CCompositionProcessorEngine::SetupPreserved(_In_ ITfThreadMgr *pThreadMgr, 
         }
     }
 
-    InitPreservedKey(&_PreservedKey_IMEMode, pThreadMgr, tfClientId);
     if (_hotkeyDoubleSingleByteEnabled)
     {
         InitPreservedKey(&_PreservedKey_DoubleSingleByte, pThreadMgr, tfClientId);
@@ -1850,21 +1848,7 @@ void CCompositionProcessorEngine::OnPreservedKey(REFGUID rguid, _Out_ BOOL *pIsE
         return;
     }
 
-    if (IsEqualGUID(rguid, _PreservedKey_IMEMode.Guid))
-    {
-        if (!CheckShiftKeyOnly(&_PreservedKey_IMEMode.TSFPreservedKeyTable))
-        {
-            *pIsEaten = FALSE;
-            return;
-        }
-        BOOL isOpen = FALSE;
-        CCompartment CompartmentKeyboardOpen(pThreadMgr, tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-        CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen);
-        CompartmentKeyboardOpen._SetCompartmentBOOL(isOpen ? FALSE : TRUE);
-
-        *pIsEaten = TRUE;
-    }
-    else if (IsEqualGUID(rguid, _PreservedKey_DoubleSingleByte.Guid))
+    if (IsEqualGUID(rguid, _PreservedKey_DoubleSingleByte.Guid))
     {
         // 英文态 (IME 关闭) 不响应全/半角热键, 只输出半角.
         BOOL isOpen = FALSE;
@@ -4672,7 +4656,7 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed(UINT uCode, _In_reads_(1) WCH
     //
     if (!_isEnglishInput && !_isPinyinInput && _keystrokeBuffer.GetLength() == 0 &&
         pwch && *pwch >= L'A' && *pwch <= L'Z' &&
-        (GetKeyState(VK_SHIFT) & 0x8000) &&
+        (Global::ModifiersValue & TF_MOD_SHIFT) &&
         (fComposing || candidateMode == CANDIDATE_NONE))
     {
         if (pKeyState)

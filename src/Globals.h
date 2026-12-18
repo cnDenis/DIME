@@ -111,13 +111,13 @@ extern HFONT defaultlFontHandle;  // Global font object we use everywhere
 
 extern const CLSID DIMECLSID;
 extern const CLSID DIMEGuidProfile;
-extern const CLSID DIMEGuidImeModePreserveKey;
 extern const CLSID DIMEGuidDoubleSingleBytePreserveKey;
 extern const CLSID DIMEGuidPunctuationPreserveKey;
 extern const CLSID DIMEGuidOnlyCommonPreserveKey;
 
 LRESULT CALLBACK ThreadKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam);
 BOOL CheckModifiers(UINT uModCurrent, UINT uMod);
+void ResetModifiers();
 BOOL UpdateModifiers(WPARAM wParam, LPARAM lParam);
 // Ctrl 或 Alt 单独按下, 或 Win 按下. Ctrl+Alt 视为 AltGr, 不算快捷键.
 BOOL IsCommandModifierDown();

@@ -43,14 +43,6 @@ extern const GUID DIMEGuidProfile = {
 //---------------------------------------------------------------------
 // PreserveKey GUID
 //---------------------------------------------------------------------
-// {4B62B54B-F828-43B5-9095-A96DF9CBDF38}
-extern const GUID DIMEGuidImeModePreserveKey = {
-    0x4b62b54b, 
-    0xf828, 
-    0x43b5, 
-    { 0x90, 0x95, 0xa9, 0x6d, 0xf9, 0xcb, 0xdf, 0x38 } 
-};
-
 // {5A08D6C4-4563-4E46-8DDB-65E75C4E73A3}
 extern const GUID DIMEGuidDoubleSingleBytePreserveKey = {
     0x5a08d6c4, 
@@ -338,38 +330,63 @@ BOOL   IsAltKeyDownOnly = FALSE;
 // Win 不在 TF_MOD_* 里. 按着时字母仍是普通字符, 不记这一位就会进五笔码表.
 static BOOL WinModifierDown = FALSE;
 
-// 修饰键是否按下. GetKeyState 跟的是本线程已取出的消息;
-// 切窗口后按下落在旧窗口时, 用 GetAsyncKeyState 补物理状态.
-// 正在处理这个修饰键自己的抬起时不再采信 async, 避免松开后位被粘住.
-static BOOL ModifierIsDown(UINT vk, SHORT sks, WPARAM wParam, LPARAM lParam)
+// 切窗或松键后, 在收到新的按下消息或队列恢复松开前, 不采信旧的按下位.
+// 左右 Win 分开跟踪, 避免其中一侧的消息解除另一侧的保护.
+static BOOL checkCtrl = TRUE;
+static BOOL checkShift = TRUE;
+static BOOL checkLWin = TRUE;
+static BOOL checkRWin = TRUE;
+
+void ResetModifiers()
 {
-    if (sks & 0x8000)
+    checkCtrl = checkShift = checkLWin = checkRWin = TRUE;
+    ModifiersValue = 0;
+    IsShiftKeyDownOnly = FALSE;
+    IsControlKeyDownOnly = FALSE;
+    IsAltKeyDownOnly = FALSE;
+    WinModifierDown = FALSE;
+}
+
+static BOOL ModifierIsDown(UINT vk, UINT key, LPARAM lParam, BOOL& needsSync)
+{
+    if (key == vk)
     {
-        return TRUE;
+        needsSync = (lParam & 0x80000000) != 0;
+        return !needsSync;
     }
-    if (((wParam & 0xff) == vk) && (lParam & 0x80000000))
+
+    const BOOL queued = (GetKeyState(vk) & 0x8000) != 0;
+    if (!queued)
     {
-        return FALSE;
+        needsSync = FALSE;
     }
-    return (GetAsyncKeyState(vk) & 0x8000) ? TRUE : FALSE;
+    // 正常输入保留消息产生时的状态, 避免快速按下又松开的 Ctrl+V 被当成 V.
+    // 切窗时可能没收到按下消息, 此时按实际状态识别仍按住的键.
+    return (queued && !needsSync) || (GetAsyncKeyState(vk) & 0x8000);
 }
 
 BOOL UpdateModifiers(WPARAM wParam, LPARAM lParam)
 {
-    // high-order bit : key down
-    // low-order bit  : toggled
-    SHORT sksMenu = GetKeyState(VK_MENU);
-    SHORT sksCtrl = GetKeyState(VK_CONTROL);
-    SHORT sksShft = GetKeyState(VK_SHIFT);
+    const UINT rawKey = static_cast<UINT>(wParam & 0xff);
+    UINT key = rawKey;
+    if (key == VK_LMENU || key == VK_RMENU) key = VK_MENU;
+    if (key == VK_LCONTROL || key == VK_RCONTROL) key = VK_CONTROL;
+    if (key == VK_LSHIFT || key == VK_RSHIFT) key = VK_SHIFT;
 
-    switch (wParam & 0xff)
+    // Alt 有独立的消息上下文位, 即使处理消息前已经松开也能识别.
+    const BOOL altDown = key == VK_MENU ? !(lParam & 0x80000000) :
+        ((lParam & 0x20000000) || (GetAsyncKeyState(VK_MENU) & 0x8000));
+    const BOOL ctrlDown = ModifierIsDown(VK_CONTROL, key, lParam, checkCtrl);
+    const BOOL shiftDown = ModifierIsDown(VK_SHIFT, key, lParam, checkShift);
+
+    switch (key)
     {
     case VK_MENU:
         // is VK_MENU down?
-        if (sksMenu & 0x8000)
+        if (altDown)
         {
-            // is extended key?
-            if (lParam & 0x01000000)
+            // is extended key or explicit right alt?
+            if (rawKey == VK_RMENU || (lParam & 0x01000000))
             {
                 ModifiersValue |= (TF_MOD_RALT | TF_MOD_ALT);
             }
@@ -382,7 +399,7 @@ BOOL UpdateModifiers(WPARAM wParam, LPARAM lParam)
             if (!(lParam & 0x40000000))
             {
                 // is VK_CONTROL and VK_SHIFT up?
-                if (!(sksCtrl & 0x8000) && !(sksShft & 0x8000))
+                if (!ctrlDown && !shiftDown)
                 {
                     IsAltKeyDownOnly = TRUE;
                 }
@@ -398,10 +415,10 @@ BOOL UpdateModifiers(WPARAM wParam, LPARAM lParam)
 
     case VK_CONTROL:
         // is VK_CONTROL down?
-        if (sksCtrl & 0x8000)    
+        if (ctrlDown)
         {
-            // is extended key?
-            if (lParam & 0x01000000)
+            // is extended key or explicit right control?
+            if (rawKey == VK_RCONTROL || (lParam & 0x01000000))
             {
                 ModifiersValue |= (TF_MOD_RCONTROL | TF_MOD_CONTROL);
             }
@@ -414,7 +431,7 @@ BOOL UpdateModifiers(WPARAM wParam, LPARAM lParam)
             if (!(lParam & 0x40000000))
             {
                 // is VK_SHIFT and VK_MENU up?
-                if (!(sksShft & 0x8000) && !(sksMenu & 0x8000))
+                if (!shiftDown && !altDown)
                 {
                     IsControlKeyDownOnly = TRUE;
                 }
@@ -430,10 +447,10 @@ BOOL UpdateModifiers(WPARAM wParam, LPARAM lParam)
 
     case VK_SHIFT:
         // is VK_SHIFT down?
-        if (sksShft & 0x8000)    
+        if (shiftDown)
         {
-            // is scan code 0x36(right shift)?
-            if (((lParam >> 16) & 0x00ff) == 0x36)
+            // is scan code 0x36 (right shift) or explicit right shift?
+            if (rawKey == VK_RSHIFT || (((lParam >> 16) & 0x00ff) == 0x36))
             {
                 ModifiersValue |= (TF_MOD_RSHIFT | TF_MOD_SHIFT);
             }
@@ -446,7 +463,7 @@ BOOL UpdateModifiers(WPARAM wParam, LPARAM lParam)
             if (!(lParam & 0x40000000))
             {
                 // is VK_MENU and VK_CONTROL up?
-                if (!(sksMenu & 0x8000) && !(sksCtrl & 0x8000))
+                if (!altDown && !ctrlDown)
                 {
                     IsShiftKeyDownOnly = TRUE;
                 }
@@ -469,7 +486,7 @@ BOOL UpdateModifiers(WPARAM wParam, LPARAM lParam)
 
     // 切窗口时修饰键的 KEYDOWN 落在旧窗口, 这里的 ModifiersValue 会一直是 0,
     // Ctrl+字母就被当成无修饰的五笔键吃掉. 按当前真实状态补上通用位.
-    if (!ModifierIsDown(VK_MENU, sksMenu, wParam, lParam))
+    if (!altDown)
     {
         ModifiersValue &= ~TF_MOD_ALLALT;
     }
@@ -478,7 +495,7 @@ BOOL UpdateModifiers(WPARAM wParam, LPARAM lParam)
         ModifiersValue |= TF_MOD_ALT;
     }
 
-    if (!ModifierIsDown(VK_CONTROL, sksCtrl, wParam, lParam))
+    if (!ctrlDown)
     {
         ModifiersValue &= ~TF_MOD_ALLCONTROL;
     }
@@ -487,7 +504,7 @@ BOOL UpdateModifiers(WPARAM wParam, LPARAM lParam)
         ModifiersValue |= TF_MOD_CONTROL;
     }
 
-    if (!ModifierIsDown(VK_SHIFT, sksShft, wParam, lParam))
+    if (!shiftDown)
     {
         ModifiersValue &= ~TF_MOD_ALLSHIFT;
     }
@@ -496,10 +513,9 @@ BOOL UpdateModifiers(WPARAM wParam, LPARAM lParam)
         ModifiersValue |= TF_MOD_SHIFT;
     }
 
-    SHORT sksLWin = GetKeyState(VK_LWIN);
-    SHORT sksRWin = GetKeyState(VK_RWIN);
-    WinModifierDown = ModifierIsDown(VK_LWIN, sksLWin, wParam, lParam) ||
-        ModifierIsDown(VK_RWIN, sksRWin, wParam, lParam);
+    const BOOL leftWin = ModifierIsDown(VK_LWIN, key, lParam, checkLWin);
+    const BOOL rightWin = ModifierIsDown(VK_RWIN, key, lParam, checkRWin);
+    WinModifierDown = leftWin || rightWin;
 
     return TRUE;
 }

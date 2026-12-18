@@ -5,6 +5,7 @@
 
 
 #include "Private.h"
+#include "Globals.h"
 #include "DIME.h"
 #include "CandidateListUIPresenter.h"
 #include "CompositionProcessorEngine.h"
@@ -17,6 +18,7 @@
 
 STDAPI CDIME::OnSetThreadFocus()
 {
+    Global::ResetModifiers();
     if (_pCandidateListUIPresenter)
     {
         ITfDocumentMgr* pCandidateListDocumentMgr = nullptr;
@@ -55,6 +57,7 @@ STDAPI CDIME::OnSetThreadFocus()
 
 STDAPI CDIME::OnKillThreadFocus()
 {
+    Global::ResetModifiers();
     if (_pCandidateListUIPresenter)
     {
         ITfDocumentMgr* pCandidateListDocumentMgr = nullptr;
