@@ -39,6 +39,8 @@ STDAPI CDIME::OnSetThreadFocus()
     if (_pCompositionProcessorEngine)
     {
         _pCompositionProcessorEngine->ApplySettingsFromRegistryIfNeeded();
+        // 切窗获焦后对齐 conversion mode, 防止系统/宿主残留的旧位与当前开关状态不一致.
+        _pCompositionProcessorEngine->SyncConversionMode(_pThreadMgr);
         _pCompositionProcessorEngine->ReloadDictionariesIfVersionChanged();
     }
     if (_pStatusWindow)

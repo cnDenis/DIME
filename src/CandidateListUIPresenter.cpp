@@ -38,7 +38,7 @@ void CDIME::_RefreshCandidateInputModeStatus()
     // on screen even though IME input is disabled (e.g. pressing Ctrl+Space).
     BOOL isOpen = FALSE;
     CCompartment CompartmentKeyboardOpen(_pThreadMgr, _tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-    if (SUCCEEDED(CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen)) && !isOpen)
+    if (CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen) == S_OK && !isOpen)
     {
         // _DeleteCandidateList ends the candidate window AND purges the engine's
         // keystroke buffer (e.g. "ab"), so a reopened IME does not resume the

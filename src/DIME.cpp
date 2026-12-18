@@ -356,9 +356,10 @@ void CDIME::_RefreshStatusWindow()
         return;
     }
 
+    // TSF 尚无值时返回 S_FALSE (FAILED 为假), 须用 != S_OK 避免误判为英文态.
     BOOL isOpen = FALSE;
     CCompartment CompartmentKeyboardOpen(_pThreadMgr, _tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-    if (FAILED(CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen)))
+    if (CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen) != S_OK)
     {
         _pStatusWindow->_Show(FALSE);
         return;

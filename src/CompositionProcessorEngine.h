@@ -68,8 +68,9 @@ public:
 
     // Explicit setters used by the configuration dialog (set a concrete value
     // instead of toggling, and persist the choice so it survives restart).
-    void SetDoubleSingleByte(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId, BOOL isFullWidth);
-    void SetPunctuation(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId, BOOL isChinesePunctuation);
+    // 返回 TRUE 表示已应用到当前实例 (中文态写 live compartment, 英文态更新快照);
+    // 返回 FALSE 表示 TSF 状态不可用或写入失败, 仅写入注册表.
+    BOOL SetInputMode(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId, BOOL isFullWidth, BOOL isChinesePunctuation);
     void SetOnlyCommon(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId, BOOL isOnlyCommon);
     // 英文态下用户承诺的全半角/标点. 快照无效时返回 FALSE.
     BOOL GetImeModeSnapshot(_Out_ BOOL* isFullWidth, _Out_ BOOL* isChinesePunctuation) const;
@@ -127,6 +128,7 @@ public:
     static ULONGLONG BumpSettingsVersionInRegistry();
     void AcknowledgeSettingsVersion();
     void ApplySettingsFromRegistryIfNeeded();
+    void SyncConversionMode(_In_ ITfThreadMgr *pThreadMgr);
 
     // 码表内容热更新: build_bindict 替换 .bin 后 bump DictionaryVersion;
     // 获焦时对比并 unload/reload (不依赖 SyncSettingsOnFocus).
@@ -236,7 +238,6 @@ private:
     BOOL CheckShiftKeyOnly(_In_ CDIMEArray<TF_PRESERVEDKEY> *pTSFPreservedKeyTable);
 
     static HRESULT CompartmentCallback(_In_ void *pv, REFGUID guidCompartment);
-    void PrivateCompartmentsUpdated(_In_ ITfThreadMgr *pThreadMgr);
     void KeyboardOpenCompartmentUpdated(_In_ ITfThreadMgr *pThreadMgr);
     void SyncInputModeLayoutForKeyboardOpen(_In_ ITfThreadMgr *pThreadMgr, BOOL isOpen);
     void _EnsureImeModeSnapshotFromRegistry();

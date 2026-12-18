@@ -1914,7 +1914,7 @@ void CCompositionProcessorEngine::ToggleDoubleSingleByte(_In_ ITfThreadMgr *pThr
     // 英文态固定半角, 不允许切换.
     BOOL isOpen = FALSE;
     CCompartment CompartmentKeyboardOpen(pThreadMgr, tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-    if (FAILED(CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen)) || !isOpen)
+    if (CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen) != S_OK || !isOpen)
     {
         return;
     }
@@ -1933,7 +1933,7 @@ void CCompositionProcessorEngine::TogglePunctuation(_In_ ITfThreadMgr *pThreadMg
     // 英文态固定半角英文标点, 不允许切换.
     BOOL isOpen = FALSE;
     CCompartment CompartmentKeyboardOpen(pThreadMgr, tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-    if (FAILED(CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen)) || !isOpen)
+    if (CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen) != S_OK || !isOpen)
     {
         return;
     }
@@ -1952,7 +1952,7 @@ void CCompositionProcessorEngine::ToggleOnlyCommon(_In_ ITfThreadMgr *pThreadMgr
     // 英文态不切换常/全.
     BOOL isOpen = FALSE;
     CCompartment CompartmentKeyboardOpen(pThreadMgr, tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-    if (FAILED(CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen)) || !isOpen)
+    if (CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen) != S_OK || !isOpen)
     {
         return;
     }
@@ -2018,49 +2018,50 @@ BOOL CCompositionProcessorEngine::GetImeModeSnapshot(_Out_ BOOL* isFullWidth, _O
     return TRUE;
 }
 
-void CCompositionProcessorEngine::SetDoubleSingleByte(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId, BOOL isFullWidth)
+BOOL CCompositionProcessorEngine::SetInputMode(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId, BOOL isFullWidth, BOOL isChinesePunctuation)
 {
-    // 英文态 compartment 是临时覆盖. 只更新快照和注册表, 保持半角.
-    BOOL isOpen = TRUE;
+    BOOL full = isFullWidth ? TRUE : FALSE;
+    BOOL punct = isChinesePunctuation ? TRUE : FALSE;
+
+    // 英文态 compartment 是临时覆盖. 只更新快照和注册表, 保持半角+英文标点.
+    BOOL isOpen = FALSE;
     CCompartment CompartmentKeyboardOpen(pThreadMgr, tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-    if (SUCCEEDED(CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen)) && !isOpen)
+    HRESULT hrOpen = CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen);
+    if (hrOpen == S_OK && !isOpen)
     {
         _EnsureImeModeSnapshotFromRegistry();
-        _imeModeSnapshotFullWidth = isFullWidth ? TRUE : FALSE;
+        _imeModeSnapshotFullWidth = full;
+        _imeModeSnapshotChinesePunctuation = punct;
         _SaveSettings(_imeModeSnapshotFullWidth, _imeModeSnapshotChinesePunctuation);
-        return;
+        return TRUE;
+    }
+    if (hrOpen != S_OK)
+    {
+        // 读不到开关状态时不改动 live compartment, 仅更新注册表 (若快照有效则同步).
+        if (_imeModeSnapshotValid)
+        {
+            _imeModeSnapshotFullWidth = full;
+            _imeModeSnapshotChinesePunctuation = punct;
+        }
+        _SaveSettings(full, punct);
+        return FALSE;
     }
 
     CCompartment CompartmentDoubleSingleByte(pThreadMgr, tfClientId, Global::DIMEGuidCompartmentDoubleSingleByte);
-    CompartmentDoubleSingleByte._SetCompartmentBOOL(isFullWidth);
+    HRESULT hrFull = CompartmentDoubleSingleByte._SetCompartmentBOOL(full);
 
-    BOOL isChinesePunctuation = FALSE;
     CCompartment CompartmentPunctuation(pThreadMgr, tfClientId, Global::DIMEGuidCompartmentPunctuation);
-    CompartmentPunctuation._GetCompartmentBOOL(isChinesePunctuation);
-    _SaveSettings(isFullWidth, isChinesePunctuation);
-    NotifyInputModeChanged(pThreadMgr);
-}
+    HRESULT hrPunct = CompartmentPunctuation._SetCompartmentBOOL(punct);
 
-void CCompositionProcessorEngine::SetPunctuation(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId, BOOL isChinesePunctuation)
-{
-    BOOL isOpen = TRUE;
-    CCompartment CompartmentKeyboardOpen(pThreadMgr, tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-    if (SUCCEEDED(CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen)) && !isOpen)
+    _SaveSettings(full, punct);
+    if (FAILED(hrFull) || FAILED(hrPunct))
     {
-        _EnsureImeModeSnapshotFromRegistry();
-        _imeModeSnapshotChinesePunctuation = isChinesePunctuation ? TRUE : FALSE;
-        _SaveSettings(_imeModeSnapshotFullWidth, _imeModeSnapshotChinesePunctuation);
-        return;
+        // 写入失败时不走 NotifyInputModeChanged, 避免用 TSF 里的旧值覆盖刚保存的注册表.
+        return FALSE;
     }
 
-    CCompartment CompartmentPunctuation(pThreadMgr, tfClientId, Global::DIMEGuidCompartmentPunctuation);
-    CompartmentPunctuation._SetCompartmentBOOL(isChinesePunctuation);
-
-    BOOL isFullWidth = FALSE;
-    CCompartment CompartmentDoubleSingleByte(pThreadMgr, tfClientId, Global::DIMEGuidCompartmentDoubleSingleByte);
-    CompartmentDoubleSingleByte._GetCompartmentBOOL(isFullWidth);
-    _SaveSettings(isFullWidth, isChinesePunctuation);
     NotifyInputModeChanged(pThreadMgr);
+    return TRUE;
 }
 
 void CCompositionProcessorEngine::SetOnlyCommon(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId, BOOL isOnlyCommon)
@@ -3841,23 +3842,25 @@ void CCompositionProcessorEngine::NotifyInputModeChanged(_In_ ITfThreadMgr *pThr
     {
         DIME_DEBUG_LOG(L"NotifyInputModeChanged skip save (restoring snapshot)");
     }
-    else if (SUCCEEDED(CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen)) && isOpen)
+    else if (CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen) == S_OK && isOpen)
     {
         BOOL isFullWidth = FALSE;
         BOOL isChinesePunctuation = FALSE;
         CCompartment CompartmentDoubleSingleByte(pThreadMgr, _tfClientId, Global::DIMEGuidCompartmentDoubleSingleByte);
         CCompartment CompartmentPunctuation(pThreadMgr, _tfClientId, Global::DIMEGuidCompartmentPunctuation);
-        CompartmentDoubleSingleByte._GetCompartmentBOOL(isFullWidth);
-        CompartmentPunctuation._GetCompartmentBOOL(isChinesePunctuation);
-        _SaveSettings(isFullWidth, isChinesePunctuation);
-        DIME_DEBUG_LOG(L"NotifyInputModeChanged saving full=%d punct=%d", isFullWidth ? 1 : 0, isChinesePunctuation ? 1 : 0);
+        if (CompartmentDoubleSingleByte._GetCompartmentBOOL(isFullWidth) == S_OK &&
+            CompartmentPunctuation._GetCompartmentBOOL(isChinesePunctuation) == S_OK)
+        {
+            _SaveSettings(isFullWidth, isChinesePunctuation);
+            DIME_DEBUG_LOG(L"NotifyInputModeChanged saving full=%d punct=%d", isFullWidth ? 1 : 0, isChinesePunctuation ? 1 : 0);
+        }
     }
     else
     {
         DIME_DEBUG_LOG(L"NotifyInputModeChanged skip save (open=%d)", isOpen ? 1 : 0);
     }
 
-    PrivateCompartmentsUpdated(pThreadMgr);
+    SyncConversionMode(pThreadMgr);
 
     if (_pLanguageBar_DoubleSingleByte)
     {
@@ -3942,7 +3945,7 @@ void CCompositionProcessorEngine::ConversionModeCompartmentUpdated(_In_ ITfThrea
     }
 
     DWORD conversionMode = 0;
-    if (FAILED(_pCompartmentConversion->_GetCompartmentDWORD(conversionMode)))
+    if (_pCompartmentConversion->_GetCompartmentDWORD(conversionMode) != S_OK)
     {
         return;
     }
@@ -3955,11 +3958,11 @@ void CCompositionProcessorEngine::ConversionModeCompartmentUpdated(_In_ ITfThrea
     // (SYMBOL / FULLSHAPE) when the input method is switched, which would
     // otherwise overwrite the user's choice on every activation. The
     // conversion-mode bits are kept in sync FROM these compartments by
-    // PrivateCompartmentsUpdated() instead.
+    // SyncConversionMode() instead.
 
     BOOL fOpen = FALSE;
     CCompartment CompartmentKeyboardOpen(pThreadMgr, _tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-    if (SUCCEEDED(CompartmentKeyboardOpen._GetCompartmentBOOL(fOpen)))
+    if (CompartmentKeyboardOpen._GetCompartmentBOOL(fOpen) == S_OK)
     {
         if (fOpen && !(conversionMode & TF_CONVERSIONMODE_NATIVE))
         {
@@ -3983,29 +3986,47 @@ void CCompositionProcessorEngine::ConversionModeCompartmentUpdated(_In_ ITfThrea
 
 //+---------------------------------------------------------------------------
 //
-// PrivateCompartmentsUpdated()
+// SyncConversionMode()
 //
 //----------------------------------------------------------------------------
 
-void CCompositionProcessorEngine::PrivateCompartmentsUpdated(_In_ ITfThreadMgr *pThreadMgr)
+void CCompositionProcessorEngine::SyncConversionMode(_In_ ITfThreadMgr *pThreadMgr)
 {
-    if (!_pCompartmentConversion)
+    if (!pThreadMgr || !_pCompartmentConversion)
     {
         return;
     }
 
     DWORD conversionMode = 0;
     DWORD conversionModePrev = 0;
-    if (FAILED(_pCompartmentConversion->_GetCompartmentDWORD(conversionMode)))
+    if (_pCompartmentConversion->_GetCompartmentDWORD(conversionMode) != S_OK)
     {
         return;
     }
 
+    // 切窗时 TSF 可能返回 S_FALSE (尚无值). 不能把空值当成英文模式.
+    BOOL isOpen = FALSE;
+    CCompartment keyboardOpen(pThreadMgr, _tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
+    if (keyboardOpen._GetCompartmentBOOL(isOpen) != S_OK)
+    {
+        return;
+    }
+
+    // 恢复标点/全半角也会触发同步回调. 每次写回都带上当前开关对应的
+    // NATIVE 位, 避免回调拿旧的 NATIVE 位把刚打开的输入法关回去.
     conversionModePrev = conversionMode;
+    if (isOpen)
+    {
+        conversionMode |= TF_CONVERSIONMODE_NATIVE;
+    }
+    else
+    {
+        conversionMode &= ~TF_CONVERSIONMODE_NATIVE;
+    }
 
     BOOL isDouble = FALSE;
     CCompartment CompartmentDoubleSingleByte(pThreadMgr, _tfClientId, Global::DIMEGuidCompartmentDoubleSingleByte);
-    if (SUCCEEDED(CompartmentDoubleSingleByte._GetCompartmentBOOL(isDouble)))
+    if (CompartmentDoubleSingleByte._GetCompartmentBOOL(isDouble) == S_OK)
     {
         if (!isDouble && (conversionMode & TF_CONVERSIONMODE_FULLSHAPE))
         {
@@ -4019,7 +4040,7 @@ void CCompositionProcessorEngine::PrivateCompartmentsUpdated(_In_ ITfThreadMgr *
 
     BOOL isPunctuation = FALSE;
     CCompartment CompartmentPunctuation(pThreadMgr, _tfClientId, Global::DIMEGuidCompartmentPunctuation);
-    if (SUCCEEDED(CompartmentPunctuation._GetCompartmentBOOL(isPunctuation)))
+    if (CompartmentPunctuation._GetCompartmentBOOL(isPunctuation) == S_OK)
     {
         if (!isPunctuation && (conversionMode & TF_CONVERSIONMODE_SYMBOL))
         {
@@ -4057,8 +4078,12 @@ void CCompositionProcessorEngine::SyncInputModeLayoutForKeyboardOpen(_In_ ITfThr
         {
             BOOL isFullWidth = FALSE;
             BOOL isChinesePunctuation = FALSE;
-            compartmentFullWidth._GetCompartmentBOOL(isFullWidth);
-            compartmentPunctuation._GetCompartmentBOOL(isChinesePunctuation);
+            if (compartmentFullWidth._GetCompartmentBOOL(isFullWidth) != S_OK ||
+                compartmentPunctuation._GetCompartmentBOOL(isChinesePunctuation) != S_OK)
+            {
+                // 尚无有效值时不拍快照, 避免把空值 (FALSE) 当成用户设置记下来.
+                return;
+            }
             _imeModeSnapshotFullWidth = isFullWidth;
             _imeModeSnapshotChinesePunctuation = isChinesePunctuation;
             _imeModeSnapshotValid = TRUE;
@@ -4092,37 +4117,14 @@ void CCompositionProcessorEngine::KeyboardOpenCompartmentUpdated(_In_ ITfThreadM
 
     BOOL isOpen = FALSE;
     CCompartment CompartmentKeyboardOpen(pThreadMgr, _tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-    if (FAILED(CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen)))
+    if (CompartmentKeyboardOpen._GetCompartmentBOOL(isOpen) != S_OK)
     {
         return;
     }
 
     SyncInputModeLayoutForKeyboardOpen(pThreadMgr, isOpen);
 
-    DWORD conversionMode = 0;
-    DWORD conversionModePrev = 0;
-    if (FAILED(_pCompartmentConversion->_GetCompartmentDWORD(conversionMode)))
-    {
-        return;
-    }
-
-    conversionModePrev = conversionMode;
-
-    if (isOpen && !(conversionMode & TF_CONVERSIONMODE_NATIVE))
-    {
-        conversionMode |= TF_CONVERSIONMODE_NATIVE;
-    }
-    else if (!isOpen && (conversionMode & TF_CONVERSIONMODE_NATIVE))
-    {
-        conversionMode &= ~TF_CONVERSIONMODE_NATIVE;
-    }
-
-    if (conversionMode != conversionModePrev)
-    {
-        _pCompartmentConversion->_SetCompartmentDWORD(conversionMode);
-    }
-
-    PrivateCompartmentsUpdated(pThreadMgr);
+    SyncConversionMode(pThreadMgr);
 
     if (_pLanguageBar_DoubleSingleByte)
     {

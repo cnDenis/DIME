@@ -238,7 +238,7 @@ static LRESULT CALLBACK _AboutLinkWndProc(_In_ HWND hWnd, UINT uMsg, WPARAM wPar
 static BOOL _GetCompartmentBool(_In_ ITfThreadMgr* tm, TfClientId id, REFGUID guid, _Out_ BOOL& out)
 {
     CCompartment c(tm, id, guid);
-    return SUCCEEDED(c._GetCompartmentBOOL(out));
+    return c._GetCompartmentBOOL(out) == S_OK;
 }
 
 static BOOL _RegGetDWORD(_In_z_ LPCWSTR name, DWORD defaultValue, _Out_ DWORD& out)
@@ -770,16 +770,21 @@ static void _InitStates(_In_ DlgState* pState)
     BOOL digitEnPunct = TRUE, emptyCodeFull = TRUE;
     if (tm != nullptr)
     {
-        BOOL isOpen = TRUE;
-        _GetCompartmentBool(tm, id, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, isOpen);
-        _GetCompartmentBool(tm, id, Global::DIMEGuidCompartmentOnlyCommon, onlyCommon);
+        BOOL isOpen = FALSE;
+        BOOL hasOpen = _GetCompartmentBool(tm, id, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, isOpen);
+        if (!_GetCompartmentBool(tm, id, Global::DIMEGuidCompartmentOnlyCommon, onlyCommon))
+        {
+            DWORD dw = 0;
+            if (_RegGetDWORD(L"OnlyCommon", 0, dw)) onlyCommon = (dw != 0);
+        }
         // 英文态 compartment 被强制成半角+英文标点. 面板显示快照 (没有则读注册表).
+        // 读不到开关状态时同样回退注册表, 避免把空 compartment 当成有效配置.
         BOOL loadedMode = FALSE;
-        if (!isOpen && eng != nullptr)
+        if (hasOpen && !isOpen && eng != nullptr)
         {
             loadedMode = eng->GetImeModeSnapshot(&fullWidth, &punctCN);
         }
-        if (!loadedMode && !isOpen)
+        if (!loadedMode && (!hasOpen || !isOpen))
         {
             DWORD dw = 0;
             if (_RegGetDWORD(L"DoubleSingleByte", 0, dw)) fullWidth = (dw != 0);
@@ -788,8 +793,18 @@ static void _InitStates(_In_ DlgState* pState)
         }
         if (!loadedMode)
         {
-            _GetCompartmentBool(tm, id, Global::DIMEGuidCompartmentDoubleSingleByte, fullWidth);
-            _GetCompartmentBool(tm, id, Global::DIMEGuidCompartmentPunctuation, punctCN);
+            if (!_GetCompartmentBool(tm, id, Global::DIMEGuidCompartmentDoubleSingleByte, fullWidth))
+            {
+                DWORD dw = 0;
+                fullWidth = FALSE;
+                if (_RegGetDWORD(L"DoubleSingleByte", 0, dw)) fullWidth = (dw != 0);
+            }
+            if (!_GetCompartmentBool(tm, id, Global::DIMEGuidCompartmentPunctuation, punctCN))
+            {
+                DWORD dw = 1;
+                punctCN = TRUE;
+                if (_RegGetDWORD(L"Punctuation", 1, dw)) punctCN = (dw != 0);
+            }
         }
     }
     else
@@ -1036,12 +1051,12 @@ static void _OnSettingChanged(_In_ DlgState* pState)
     BOOL hkPunct = (IsDlgButtonChecked(pState->hwndPanels[2], IDC_CHK_HOTKEY_PUNCTUATION) == BST_CHECKED);
     BOOL hkFull = (IsDlgButtonChecked(pState->hwndPanels[2], IDC_CHK_HOTKEY_FULLHALF) == BST_CHECKED);
 
+    BOOL appliedInputMode = TRUE;
     if (eng != nullptr)
     {
         if (tm != nullptr)
         {
-            eng->SetDoubleSingleByte(tm, id, fullWidth);
-            eng->SetPunctuation(tm, id, punctCN);
+            appliedInputMode = eng->SetInputMode(tm, id, fullWidth, punctCN);
             eng->SetOnlyCommon(tm, id, onlyCommon);
         }
         eng->SetMainDictionaryName(dictName);
@@ -1086,9 +1101,9 @@ static void _OnSettingChanged(_In_ DlgState* pState)
     }
     CCompositionProcessorEngine::SetSyncSettingsOnFocusEnabled(syncOnFocus);
 
-    // 跨进程同步: 写出版本戳; 本进程引擎对齐, 其它进程在获焦时重载 (若开启同步).
+    // 跨进程同步: 写出版本戳; 本进程引擎已应用时对齐, 未应用 (如仅回退注册表) 则留待获焦重载.
     CCompositionProcessorEngine::BumpSettingsVersionInRegistry();
-    if (eng != nullptr)
+    if (eng != nullptr && appliedInputMode)
     {
         eng->AcknowledgeSettingsVersion();
     }
