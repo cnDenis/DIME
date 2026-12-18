@@ -88,7 +88,7 @@ HRESULT CDIME::_HandleCandidateFinalize(TfEditCookie ec, _In_ ITfContext *pConte
         {
             return S_OK;
         }
-        hr = _AddComposingAndChar(ec, pContext, &candidateString);
+        hr = _AddCharAndFinalize(ec, pContext, &candidateString, FALSE);
 
         if (FAILED(hr))
         {
@@ -206,7 +206,7 @@ HRESULT CDIME::_HandleCandidateWorker(TfEditCookie ec, _In_ ITfContext *pContext
         pTempCandListUIPresenter->_PresentCandidateWindow();
 
         // Add composing character
-        hrReturn = _AddComposingAndChar(ec, pContext, &candidateString);
+        hrReturn = _AddCharAndFinalize(ec, pContext, &candidateString, FALSE);
 
         // close candidate list
         if (_pCandidateListUIPresenter)

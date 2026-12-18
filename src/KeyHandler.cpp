@@ -118,8 +118,6 @@ HRESULT CDIME::_HandleCancel(TfEditCookie ec, _In_ ITfContext *pContext)
         _pCompositionProcessorEngine->SetEnglishInput(FALSE);
     }
 
-    _RemoveDummyCompositionForComposing(ec, _pComposition);
-
     _DeleteCandidateList(FALSE, pContext);
 
     _TerminateComposition(ec, pContext);
@@ -452,7 +450,6 @@ HRESULT CDIME::_HandleCompositionInputWorker(_In_ CCompositionProcessorEngine *p
             hr = _AddCharAndFinalize(ec, pContext, &pLI->_ItemString, FALSE);
             if (SUCCEEDED(hr))
             {
-                // _HandleCancel clears composition range and erases the text just committed.
                 _HandleComplete(ec, pContext);
             }
             else
@@ -771,7 +768,7 @@ HRESULT CDIME::_HandleCompositionFinalize(TfEditCookie ec, _In_ ITfContext *pCon
     }
     else
     {
-        // 组字范围里已有的词 (短语联想基词) 留下来. 没写过临时文本时, 和取消一样只清编码和候选.
+        // 保留已上屏的词, 清除编码和候选.
         // 不再排队 _EndComposition: 同步收尾之后那次异步会话会拆掉下一组字.
         _HandleComplete(ec, pContext);
         return S_OK;
@@ -1042,9 +1039,6 @@ HRESULT CDIME::_HandleCompositionPunctuation(TfEditCookie ec, _In_ ITfContext *p
     // 先写上了候选才把标点接到后面. 没有候选时标点本身要替换选区.
     BOOL appendPunctuation = FALSE;
 
-    // Commit the selected candidate first (if any), then the punctuation.
-    // Must finalize rather than only compose: _HandleCancel clears the
-    // composition range and would erase any text still in composing state.
     if (_candidateMode != CANDIDATE_NONE && _pCandidateListUIPresenter)
     {
         DWORD_PTR candidateLen = 0;

@@ -106,8 +106,7 @@ public:
     // pTarget 必须仍是当前组字, 否则直接返回. 供异步结束会话使用, 避免拆掉后来新起的组字.
     void _TerminateCompositionIfCurrent(TfEditCookie ec, _In_ ITfContext *pContext, _In_opt_ ITfComposition *pTarget);
     // pTarget 是排队时的组字. orphaned 表示成员指针已经摘掉, 对不上时只结束这一段并还掉引用.
-    // clearText 是排队前的 _wroteCompositionText, 只用于 orphaned 分支清临时文本.
-    void _TerminateCompositionCancel(TfEditCookie ec, _In_ ITfContext *pContext, _In_opt_ ITfComposition *pTarget, BOOL orphaned, BOOL clearText);
+    void _TerminateCompositionCancel(TfEditCookie ec, _In_ ITfContext *pContext, _In_opt_ ITfComposition *pTarget, BOOL orphaned);
     void _SaveCompositionContext(_In_ ITfContext *pContext);
     void _OnCompositionStarted(TfEditCookie ec, _In_ ITfContext *pContext);
     HRESULT _RefreshActiveCandidateUI(TfEditCookie ec, _In_ ITfContext *pContext);
@@ -173,25 +172,18 @@ private:
     void _StartComposition(_In_ ITfContext *pContext);
     void _EndComposition(_In_opt_ ITfContext *pContext);
     void _CancelComposition(_In_opt_ ITfContext *pContext);
-    BOOL _QueueCancelComposition(_In_ ITfContext *pContext, _In_ ITfComposition *pComposition, BOOL orphaned, BOOL clearText);
+    BOOL _QueueCancelComposition(_In_ ITfContext *pContext, _In_ ITfComposition *pComposition, BOOL orphaned);
     // 焦点离开或选区已对不上时: 结束组字并清编码, 不删除文档里原有的字.
     void _AbandonCompositionForFocusLoss();
     void _DiscardStaleComposition(TfEditCookie ec, _In_ ITfContext *pContext);
     BOOL _IsComposing();
     BOOL _IsKeyboardDisabled();
 
-    HRESULT _AddComposingAndChar(TfEditCookie ec, _In_ ITfContext *pContext, _In_ CStringRange *pstrAddString);
     // appendAtEnd: 接到组字范围末尾. 只用于候选后再补标点, 以及短语联想.
     HRESULT _AddCharAndFinalize(TfEditCookie ec, _In_ ITfContext *pContext, _In_ CStringRange *pstrAddString, BOOL appendAtEnd);
 
     // 若候选为 CMD:ENG: 进入临时英文并保留编码, 返回 TRUE (已处理, 勿上屏).
     BOOL _TryApplyCmdEng(_In_ const CStringRange *pCandidate, TfEditCookie ec, _In_ ITfContext *pContext);
-
-    BOOL _FindComposingRange(TfEditCookie ec, _In_ ITfContext *pContext, _In_ ITfRange *pSelection, _Outptr_result_maybenull_ ITfRange **ppRange);
-    HRESULT _SetInputString(TfEditCookie ec, _In_ ITfContext *pContext, _Out_opt_ ITfRange *pRange, _In_ CStringRange *pstrAddString, BOOL exist_composing);
-    HRESULT _InsertAtSelection(TfEditCookie ec, _In_ ITfContext *pContext, _In_ CStringRange *pstrAddString, _Outptr_ ITfRange **ppCompRange);
-
-    HRESULT _RemoveDummyCompositionForComposing(TfEditCookie ec, _In_ ITfComposition *pComposition);
 
     // Invoke key handler edit session
     HRESULT _InvokeKeyHandler(_In_ ITfContext *pContext, UINT code, WCHAR wch, DWORD flags, _KEYSTROKE_STATE keyState);
@@ -261,10 +253,6 @@ private:
 
     // the current composition object.
     ITfComposition* _pComposition;
-    // 为 TRUE 时组字范围里的文字是输入法写进去的临时文本, 取消时可以抹掉.
-    // 光标/选区上已有的字不是临时文本, 不能跟着组字一起删.
-    BOOL _wroteCompositionText;
-
     // guidatom for the display attibute.
     TfGuidAtom _gaDisplayAttributeInput;
     TfGuidAtom _gaDisplayAttributeConverted;

@@ -58,49 +58,19 @@ HRESULT CDIME::_StartCompositionAt(TfEditCookie ec, _In_ ITfContext *pContext)
         return S_OK;
     }
 
-    HRESULT hr = S_OK;
-    ITfInsertAtSelection* pInsertAtSelection = nullptr;
-    ITfRange* pRangeInsert = nullptr;
-    ITfContextComposition* pContextComposition = nullptr;
-    ITfComposition* pComposition = nullptr;
+    // 只使用真实选区. 查询插入范围可能带上相邻字符, 插入空串也会删除选区.
     TF_SELECTION currentSelection = {};
     ULONG fetched = 0;
-    BOOL selectionEmpty = TRUE;
-
-    // 光标(空选区)时, 查询到的范围有时会带上旁边已有的字. 先记住选区是不是空的.
-    if (SUCCEEDED(pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &currentSelection, &fetched)) &&
-        fetched == 1 && currentSelection.range != nullptr)
+    HRESULT hr = pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &currentSelection, &fetched);
+    if (hr != S_OK || fetched != 1 || !currentSelection.range)
     {
-        selectionEmpty = FALSE;
-        if (FAILED(currentSelection.range->IsEmpty(ec, &selectionEmpty)))
-        {
-            selectionEmpty = FALSE;
-        }
+        return FAILED(hr) ? hr : E_FAIL;
     }
 
-    if (FAILED(pContext->QueryInterface(IID_ITfInsertAtSelection, (void **)&pInsertAtSelection)))
-    {
-        hr = E_FAIL;
-        goto Exit;
-    }
-
-    hr = pInsertAtSelection->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, nullptr, 0, &pRangeInsert);
-    if (FAILED(hr))
-    {
-        hr = pInsertAtSelection->InsertTextAtSelection(ec, 0, L"", 0, &pRangeInsert);
-    }
-    if (FAILED(hr) || pRangeInsert == nullptr)
-    {
-        goto Exit;
-    }
-
-    // 空选区以真实光标起组字. QUERYONLY 的范围可能向左多盖一个字,
-    // 收到它的起点会把光标挪到那个字前面.
-    ITfRange* pCompositionRange = pRangeInsert;
-    if (selectionEmpty && currentSelection.range != nullptr)
-    {
-        pCompositionRange = currentSelection.range;
-    }
+    ITfContextComposition* pContextComposition = nullptr;
+    ITfComposition* pComposition = nullptr;
+    BOOL selectionEmpty = FALSE;
+    currentSelection.range->IsEmpty(ec, &selectionEmpty);
 
     if (FAILED(pContext->QueryInterface(IID_ITfContextComposition, (void **)&pContextComposition)))
     {
@@ -108,9 +78,8 @@ HRESULT CDIME::_StartCompositionAt(TfEditCookie ec, _In_ ITfContext *pContext)
         goto Exit;
     }
 
-    if (SUCCEEDED(pContextComposition->StartComposition(ec, pCompositionRange, this, &pComposition)) && (pComposition != nullptr))
+    if (SUCCEEDED(pContextComposition->StartComposition(ec, currentSelection.range, this, &pComposition)) && (pComposition != nullptr))
     {
-        _wroteCompositionText = FALSE;
         _SetComposition(pComposition);
 
         // 有选区时保留用户的高亮, 上屏仍按选区替换. 不要改成查询回来的另一段范围.
@@ -141,16 +110,6 @@ Exit:
     if (pContextComposition != nullptr)
     {
         pContextComposition->Release();
-    }
-
-    if (pRangeInsert != nullptr)
-    {
-        pRangeInsert->Release();
-    }
-
-    if (pInsertAtSelection != nullptr)
-    {
-        pInsertAtSelection->Release();
     }
 
     return hr;

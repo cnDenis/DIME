@@ -182,7 +182,6 @@ CDIME::CDIME()
     _pLangBarItem = nullptr;
 
     _pComposition = nullptr;
-    _wroteCompositionText = FALSE;
 
     _gaDisplayAttributeInput = 0;
     _gaDisplayAttributeConverted = 0;
