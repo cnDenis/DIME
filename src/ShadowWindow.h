@@ -43,4 +43,5 @@ private:
     COLORREF _color;
     SIZE _sizeShift;
     BOOL _isGradient;
+    SIZE _renderedSize = {};
 };

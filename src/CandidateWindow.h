@@ -10,6 +10,7 @@
 #include "private.h"
 #include "BaseWindow.h"
 #include "ShadowWindow.h"
+#include "CandidateTextBuffer.h"
 #include "DIMEBaseStructure.h"
 #include "define.h"
 
@@ -56,6 +57,8 @@ public:
     void _SetEnglishMode(BOOL isEnglishMode);
     void _ClearList();
     void _UpdateLayout();
+    void _InvalidateList();
+    void _InvalidateHeader();
     BOOL _HasEncodingLine() const { return _IsActiveInputLayout(); }
     static void ClearStatusIconCache();
     BOOL _IsActiveInputLayout() const { return _keystrokeCodeLen > 0 || _candidateList.Count() > 0 || _isPinyinMode || _isEnglishMode || _hasPinyinPrefixZ; }
@@ -79,6 +82,7 @@ public:
     BOOL _SetSelectionInPage(int nPos);
 
     HRESULT _GetPageIndex(UINT *pIndex, _In_ UINT uSize, _Inout_ UINT *puPageCnt);
+    void _ResetPageIndex(UINT perPage);
     HRESULT _SetPageIndex(UINT *pIndex, _In_ UINT uPageCnt);
     HRESULT _GetCurrentPage(_Inout_ UINT *pCurrentPage);
     HRESULT _GetCurrentPage(_Inout_ int *pCurrentPage);
@@ -87,11 +91,14 @@ private:
     void _HandleMouseMsg(_In_ UINT mouseMsg, _In_ POINT point);
     void _DrawHeaderRow(_In_ HDC dcHandle, _In_ RECT *prc);
     void _DrawStatusIcons(_In_ HDC dcHandle, _In_ RECT *prc);
-    static void _DrawResourceIcon(_In_ HDC dcHandle, int x, int y, int size, DWORD iconResId, COLORREF tintColor);
+    void _DrawResourceIcon(_In_ HDC dcHandle, int x, int y, int size, DWORD iconResId, COLORREF tintColor);
     void _DrawList(_In_ HDC dcHandle, _In_ UINT iIndex, _In_ RECT *prc, _In_ int yOffset);
     void _DrawEnglishHint(_In_ HDC dcHandle, _In_ RECT *prc);
     int _GetEncodingRowHeight() const;
-    void _DrawBorder(_In_ HWND wndHandle, _In_ int cx);
+    void _DrawBorder(HDC dc, const RECT& client);
+    void _UpdateMetrics();
+    bool _EnsureBuffer(HDC dc, int width, int height);
+    void _ReleaseBuffer();
     BOOL _SetSelectionOffset(_In_ int offSet);
     BOOL _AdjustPageIndexForSelection();
     HRESULT _CurrentPageHasEmptyItems(_Inout_ BOOL *pfHasEmptyItems);
@@ -111,14 +118,24 @@ private:
 
 private:
     UINT _currentSelection;
-    CDIMEArray<CCandidateListItem> _candidateList;
+    CandidateTextBuffer _candidateList;
     CDIMEArray<UINT> _PageIndex;
 
     COLORREF _crTextColor;
     COLORREF _crBkColor;
     HBRUSH _brshBkColor;
 
-    TEXTMETRIC _TextMetric;
+    TEXTMETRIC _TextMetric = {};
+    UINT _layoutDpi = 0;
+    HFONT _measuredFont = nullptr;  // borrowed
+    HFONT _tagFont = nullptr;
+    SIZE _tagSizes[2] = {};
+    int _numberWidths[10] = {};
+    HDC _iconDC = nullptr;
+    HDC _bufferDC = nullptr;
+    HBITMAP _bufferBitmap = nullptr;
+    HBITMAP _bufferOldBitmap = nullptr;
+    SIZE _bufferSize = {};
     int _cyRow;
     int _iconSize;   // DPI-scaled status icon size (16 at the 125% reference)
     int _cxTitle;

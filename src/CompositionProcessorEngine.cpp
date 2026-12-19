@@ -143,9 +143,6 @@ CCompositionProcessorEngine::CCompositionProcessorEngine()
     _isDisableWildcardAtFirst = FALSE;
     _hasMakePhraseFromText = FALSE;
     _isKeystrokeSort = FALSE;
-    _candidatesTruncated = FALSE;
-    _candidateListIncremental = FALSE;
-    _candidateListWildcard = FALSE;
 
     _candidateListPhraseModifier = 0;
 
@@ -398,6 +395,7 @@ void CCompositionProcessorEngine::RemoveVirtualKey(DWORD_PTR dwIndex)
     }
 
     _keystrokeBuffer.Set(_keystrokeBuffer.Get(), srgKeystrokeBufLen - 1);
+    if (srgKeystrokeBufLen == 1) _candidateCursor = CandidateCursor{};
 }
 
 //+---------------------------------------------------------------------------
@@ -412,6 +410,7 @@ void CCompositionProcessorEngine::RemoveVirtualKey(DWORD_PTR dwIndex)
 
 void CCompositionProcessorEngine::PurgeVirtualKey()
 {
+    _candidateCursor = CandidateCursor{};
     if (_keystrokeBuffer.Get())
     {
         delete [] _keystrokeBuffer.Get();
@@ -527,20 +526,55 @@ static BOOL _BuildWubiWildcardSearchKey(_In_ CStringRange *pKeystrokeBuffer, _Ou
     return TRUE;
 }
 
-UINT CCompositionProcessorEngine::GetTruncatedCandidateMaxCount() const
+UINT CCompositionProcessorEngine::GetCandidateBatchSize() const
 {
-    return WUBI_INITIAL_CANDIDATE_PAGES * _candidateListIndexRange.Count();
+    return CANDIDATE_BATCH_PAGES * _candidateListIndexRange.Count();
 }
 
-void CCompositionProcessorEngine::LoadFullCandidateList(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList)
+void CCompositionProcessorEngine::GetCandidateList(CDIMEArray<CCandidateListItem>* list, BOOL incremental, BOOL wildcard)
 {
-    GetCandidateList(pCandidateList, _candidateListIncremental, _candidateListWildcard, TRUE);
+    CandidateCursor next;
+    _ReadCandidates(list, incremental, wildcard, next);
+    // An exact conversion miss leaves the incremental window open.
+    if (incremental || list->Count() != 0)
+    {
+        _candidateCursor = std::move(next);
+    }
 }
 
-void CCompositionProcessorEngine::GetCandidateList(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList, BOOL isIncrementalWordSearch, BOOL isWildcardSearch, BOOL loadAllCandidates)
+void CCompositionProcessorEngine::GetSearchCandidateList(CDIMEArray<CCandidateListItem>* list)
 {
-    // 提前返回也要清掉上一轮的截断标志, 避免翻页误触发全量加载.
-    _candidatesTruncated = FALSE;
+    // TSF search queries must not rewind the active candidate window.
+    CandidateCursor local;
+    _ReadCandidates(list, TRUE, FALSE, local);
+}
+
+void CCompositionProcessorEngine::LoadNextCandidateBatch(CDIMEArray<CCandidateListItem>* list)
+{
+    if (_candidateCursor.more)
+    {
+        _ReadCandidates(list, TRUE, FALSE, _candidateCursor);
+    }
+}
+
+static void RemoveDuplicateCandidates(CDIMEArray<CCandidateListItem>* list)
+{
+    std::unordered_set<std::wstring> seen;
+    UINT kept = 0;
+    for (UINT i = 0; i < list->Count(); ++i)
+    {
+        const auto& text = list->GetAt(i)->_ItemString;
+        if (!seen.emplace(text.Get(), text.GetLength()).second) continue;
+        if (kept != i) *list->GetAt(kept) = *list->GetAt(i);
+        ++kept;
+    }
+    while (list->Count() > kept) list->RemoveAt(list->Count() - 1);
+}
+
+void CCompositionProcessorEngine::_ReadCandidates(CDIMEArray<CCandidateListItem>* pCandidateList,
+    BOOL isIncrementalWordSearch, BOOL isWildcardSearch, CandidateCursor& cursor)
+{
+    cursor.more = false;
 
     // In temporary English mode characters are collected literally; no
     // dictionary lookup and no candidate list is produced.
@@ -556,18 +590,12 @@ void CCompositionProcessorEngine::GetCandidateList(_Inout_ CDIMEArray<CCandidate
 
     if (_isPinyinInput)
     {
-        _GetPinyinCandidateList(pCandidateList, loadAllCandidates);
+        _GetPinyinCandidateList(pCandidateList, cursor);
         return;
     }
 
-    _candidateListIncremental = isIncrementalWordSearch;
-    _candidateListWildcard = isWildcardSearch;
-
-    UINT maxCount = 0;
-    if (!loadAllCandidates && isIncrementalWordSearch)
-    {
-        maxCount = GetTruncatedCandidateMaxCount();
-    }
+    const bool binary = _pTableDictionaryEngine->IsBinary();
+    const UINT maxCount = binary && isIncrementalWordSearch ? GetCandidateBatchSize() : 0;
 
     PWCHAR pwchAlloc = nullptr;
 
@@ -598,17 +626,14 @@ void CCompositionProcessorEngine::GetCandidateList(_Inout_ CDIMEArray<CCandidate
             {
                 return;
             }
-            _pTableDictionaryEngine->CollectWordForWildcard(&wildcardSearch, pCandidateList, maxCount, &hasMore);
+            _pTableDictionaryEngine->CollectWordForWildcard(&wildcardSearch, pCandidateList, maxCount, &hasMore, &cursor);
         }
         else
         {
-            _pTableDictionaryEngine->CollectWordByPrefix(&_keystrokeBuffer, pCandidateList, maxCount, &hasMore);
+            _pTableDictionaryEngine->CollectWordByPrefix(&_keystrokeBuffer, pCandidateList, maxCount, &hasMore, &cursor);
         }
 
-        if (hasMore)
-        {
-            _candidatesTruncated = TRUE;
-        }
+        cursor.more = hasMore != FALSE;
 
         if (0 >= pCandidateList->Count())
         {
@@ -616,7 +641,7 @@ void CCompositionProcessorEngine::GetCandidateList(_Inout_ CDIMEArray<CCandidate
             return;
         }
 
-        if (IsKeystrokeSort())
+        if (!binary && IsKeystrokeSort())
         {
             _pTableDictionaryEngine->SortListItemByFindKeyCode(pCandidateList);
         }
@@ -658,6 +683,7 @@ void CCompositionProcessorEngine::GetCandidateList(_Inout_ CDIMEArray<CCandidate
     // 增量检索已把键入前缀裁掉, 剩余为空才是整码. 通配命中剩余非空, 命令词条被丢掉.
     // 精确检索没有裁剪, 每条都已是整码, 直接展开.
     const BOOL onlyFullCode = (isIncrementalWordSearch || isWildcardSearch) ? TRUE : FALSE;
+    if (!binary || !isIncrementalWordSearch) RemoveDuplicateCandidates(pCandidateList);
     _ExpandCmdCandidates(pCandidateList, onlyFullCode);
 }
 
@@ -1246,6 +1272,7 @@ void CCompositionProcessorEngine::_ExpandCmdCandidates(_Inout_ CDIMEArray<CCandi
         }
     }
 
+    RemoveDuplicateCandidates(&rebuilt);
     pCandidateList->Clear();
     for (UINT i = 0; i < rebuilt.Count(); i++)
     {
@@ -1368,7 +1395,7 @@ void CCompositionProcessorEngine::_AppendPinyinDigitFormCandidates(_Inout_ CDIME
     mapDigits(kPeriod);
 }
 
-void CCompositionProcessorEngine::_GetPinyinCandidateList(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList, BOOL loadAllCandidates)
+void CCompositionProcessorEngine::_GetPinyinCandidateList(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList, CandidateCursor& cursor)
 {
     DWORD_PTR len = _keystrokeBuffer.GetLength();
     if (len == 0)
@@ -1379,45 +1406,18 @@ void CCompositionProcessorEngine::_GetPinyinCandidateList(_Inout_ CDIMEArray<CCa
     // 纯数字: 不查拼音码表, 直接给多形式候选.
     if (_IsKeystrokeBufferPureDigits())
     {
-        _candidatesTruncated = FALSE;
         _AppendPinyinDigitFormCandidates(pCandidateList);
         return;
     }
+    if (!IsPinyinDictionaryAvailable()) return;
 
-    if (!IsPinyinDictionaryAvailable())
-    {
-        return;
-    }
-
-    _candidatesTruncated = FALSE;
-
-    // pinyin dictionary keys are uppercase; build an uppercased search key.
-    PWCHAR pwch = new (std::nothrow) WCHAR[len + 1];
-    if (!pwch)
-    {
-        return;
-    }
-    for (DWORD_PTR i = 0; i < len; i++)
-    {
-        pwch[i] = (WCHAR)towupper(*(_keystrokeBuffer.Get() + i));
-    }
-    pwch[len] = L'\0';
-
-    CStringRange pinyinKey;
-    pinyinKey.Set(pwch, len);
-
-    UINT maxCount = 0;
-    if (!loadAllCandidates)
-    {
-        maxCount = GetTruncatedCandidateMaxCount();
-    }
-
+    // The binary reader normalizes case before lookup.
+    const bool binary = _pPinyinDictionaryEngine->IsBinary();
     BOOL hasMore = FALSE;
-    _pPinyinDictionaryEngine->CollectWordByPrefix(&pinyinKey, pCandidateList, maxCount, &hasMore);
-    if (hasMore)
-    {
-        _candidatesTruncated = TRUE;
-    }
+    _pPinyinDictionaryEngine->CollectWordByPrefix(&_keystrokeBuffer, pCandidateList,
+        binary ? GetCandidateBatchSize() : 0, &hasMore, &cursor);
+    cursor.more = hasMore != FALSE;
+    if (!binary) RemoveDuplicateCandidates(pCandidateList);
 
     // In temporary pinyin mode the right-side encoding of each candidate must
     // show its WUBI code (looked up from the wubi dictionary by the candidate
@@ -1444,8 +1444,6 @@ void CCompositionProcessorEngine::_GetPinyinCandidateList(_Inout_ CDIMEArray<CCa
             }
         }
     }
-
-    delete [] pwch;
 }
 
 //+---------------------------------------------------------------------------
@@ -1500,10 +1498,11 @@ void CCompositionProcessorEngine::GetCandidateStringInConverted(CStringRange &se
 
     _pTableDictionaryEngine->CollectWordFromConvertedStringForWildcard(&wildcardSearch, pCandidateList);
 
-    if (IsKeystrokeSort())
+    if (!_pTableDictionaryEngine->IsBinary() && IsKeystrokeSort())
     {
         _pTableDictionaryEngine->SortListItemByFindKeyCode(pCandidateList);
     }
+    RemoveDuplicateCandidates(pCandidateList);
 
     wildcardSearch.Clear();
     delete [] pwch;
@@ -4451,9 +4450,10 @@ void CCompositionProcessorEngine::GetPreviewCandidateList(_In_z_ LPCWSTR key, _I
     keyRange.Set(key, wcslen(key));
 
     BOOL hasMore = FALSE;
-    _pTableDictionaryEngine->CollectWordByPrefix(&keyRange, pList, maxCount, &hasMore);
-
-    if (IsKeystrokeSort())
+    const bool binary = _pTableDictionaryEngine->IsBinary();
+    _pTableDictionaryEngine->CollectWordByPrefix(&keyRange, pList, binary ? maxCount : 0, &hasMore);
+    if (!binary) RemoveDuplicateCandidates(pList);
+    if (!binary && IsKeystrokeSort())
     {
         _pTableDictionaryEngine->SortListItemByFindKeyCode(pList);
     }

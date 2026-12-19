@@ -71,6 +71,8 @@ set(HEADER_FILES
     "src/BaseWindow.h"
     "src/BinaryDictionaryEngine.h"
     "src/ButtonWindow.h"
+    "src/CandidateCursor.h"
+    "src/CandidateTextBuffer.h"
     "src/CandidateListUIPresenter.h"
     "src/CandidateWindow.h"
     "src/Compartment.h"

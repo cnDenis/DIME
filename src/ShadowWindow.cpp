@@ -8,6 +8,7 @@
 #include "Globals.h"
 #include "BaseWindow.h"
 #include "ShadowWindow.h"
+#include "DebugLog.h"
 
 #define SHADOW_ALPHANUMBER (5)
 #define ALPHA(x) (255 - (x))
@@ -107,6 +108,7 @@ LRESULT CALLBACK CShadowWindow::_WindowProcCallback(_In_ HWND wndHandle, UINT uM
 void CShadowWindow::_OnSettingChange()
 {
     _InitSettings();
+    _renderedSize = {};
 
     DWORD dwWndStyleEx = GetWindowLong(_GetWnd(), GWL_EXSTYLE);
 
@@ -134,7 +136,7 @@ void CShadowWindow::_OnOwnerWndMoved(BOOL isResized)
     if (IsWindow(_GetWnd()) && _IsWindowVisible())
     {
         _AdjustWindowPos();
-        if (isResized)
+        if (isResized || !_renderedSize.cx)
         {
             _InitShadow();
         }
@@ -219,13 +221,19 @@ void CShadowWindow::_AdjustWindowPos()
     HWND hWndOwner = _pWndOwner->_GetWnd();
     RECT rc = {0, 0, 0, 0};
 
-    GetWindowRect(hWndOwner, &rc);
-    SetWindowPos(_GetWnd(), hWndOwner,
-        rc.left + _sizeShift.cx,
-        rc.top  + _sizeShift.cy,
-        rc.right - rc.left,
-        rc.bottom - rc.top,
-        SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+    if (!GetWindowRect(hWndOwner, &rc)) return;
+    OffsetRect(&rc, _sizeShift.cx, _sizeShift.cy);
+    RECT current = {};
+    UINT flags = SWP_NOOWNERZORDER | SWP_NOACTIVATE;
+    if (_GetWindowRect(&current))
+    {
+        if (EqualRect(&current, &rc) && GetWindow(hWndOwner, GW_HWNDNEXT) == _GetWnd()) return;
+        if (current.right - current.left == rc.right - rc.left &&
+            current.bottom - current.top == rc.bottom - rc.top)
+            flags |= SWP_NOSIZE;
+    }
+    SetWindowPos(_GetWnd(), hWndOwner, rc.left, rc.top,
+                 rc.right - rc.left, rc.bottom - rc.top, flags);
 }
 
 //+---------------------------------------------------------------------------
@@ -264,11 +272,14 @@ void CShadowWindow::_InitShadow()
         return;
     }
 
-    SetWindowLong(_GetWnd(), GWL_EXSTYLE, (GetWindowLong(_GetWnd(), GWL_EXSTYLE) | WS_EX_LAYERED));
-
     _GetWindowRect(&rcWindow);
     size.cx = rcWindow.right - rcWindow.left;
     size.cy = rcWindow.bottom - rcWindow.top;
+    // UpdateLayeredWindow retains the image across moves and hide/show.
+    if (size.cx == _renderedSize.cx && size.cy == _renderedSize.cy) return;
+    if (size.cx <= SHADOW_ALPHANUMBER || size.cy <= SHADOW_ALPHANUMBER) return;
+    _renderedSize = {};
+    DIME_CANDIDATE_TIMER(L"shadow");
 
     dcScreenHandle = GetDC(nullptr);
     if (dcScreenHandle == nullptr) {
@@ -363,7 +374,8 @@ void CShadowWindow::_InitShadow()
 
     bitmapOldHandle = (HBITMAP)SelectObject(dcLayeredHandle, bitmapMemHandle);
 
-    UpdateLayeredWindow(_GetWnd(), dcScreenHandle, nullptr, &size, dcLayeredHandle, &ptSrc, 0, &Blend, ULW_ALPHA);
+    if (UpdateLayeredWindow(_GetWnd(), dcScreenHandle, nullptr, &size, dcLayeredHandle, &ptSrc, 0, &Blend, ULW_ALPHA))
+        _renderedSize = size;
 
     SelectObject(dcLayeredHandle, bitmapOldHandle);
 

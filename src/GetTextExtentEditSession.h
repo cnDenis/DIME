@@ -28,13 +28,15 @@ class CTfTextLayoutSink;
 class CGetTextExtentEditSession : public CEditSessionBase
 {
 public:
-    CGetTextExtentEditSession(_In_ CDIME *pTextService, _In_ ITfContext *pContext, _In_ ITfContextView *pContextView, _In_ ITfRange *pRangeComposition, _In_ CTfTextLayoutSink *pTextLayoutSink);
+    CGetTextExtentEditSession(CDIME* service, ITfContext* context, CTfTextLayoutSink* sink,
+                              ULONG generation, BOOL async);
+    ~CGetTextExtentEditSession() override;
 
     // ITfEditSession
     STDMETHODIMP DoEditSession(TfEditCookie ec);
 
 private:
-    ITfContextView* _pContextView;
-    ITfRange* _pRangeComposition;
-    CTfTextLayoutSink* _pTfTextLayoutSink;
+    CTfTextLayoutSink* _sink;
+    ULONG _generation;
+    BOOL _async;
 };

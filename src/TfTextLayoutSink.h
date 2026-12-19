@@ -22,23 +22,21 @@ public:
     // ITfTextLayoutSink
     STDMETHODIMP OnLayoutChange(_In_ ITfContext *pContext, TfLayoutCode lcode, _In_ ITfContextView *pContextView);
 
-    HRESULT _StartLayout(_In_ ITfContext *pContextDocument, TfEditCookie ec, _In_ ITfRange *pRangeComposition);
+    HRESULT _StartLayout(_In_ ITfContext *pContextDocument, _In_opt_ ITfRange *pRangeComposition);
     VOID _EndLayout();
 
-    HRESULT _GetTextExt(_Out_ RECT *lpRect);
-    ITfContext* _GetContextDocument() { return _pContextDocument; };
+    ITfContext* _GetContextDocument() { return _pContextDocument; }
 
-    void _UpdateEditCookie(TfEditCookie ec) { _tfEditCookie = ec; }
-
-    static HRESULT GetTextExtWithFallback(
-        TfEditCookie ec,
-        _In_ ITfContext *pContext,
-        _In_ ITfContextView *pContextView,
-        _In_opt_ ITfRange *pRangeComposition,
-        _Out_ RECT *lpRect);
+    HRESULT _RefreshLayout(TfEditCookie ec);
+    void _RequestLayout(BOOL async);
+    void _InvalidateLayoutRequests();
+    HRESULT _RunLayoutSession(ITfContext* context, TfEditCookie ec, ULONG generation, BOOL async);
+    void _FinishLayoutRequest(ULONG generation);
+    bool _HasLayoutFocus() const;
 
     virtual VOID _LayoutChangeNotification(_In_ RECT *lpRect) = 0;
     virtual VOID _LayoutDestroyNotification() = 0;
+    virtual VOID _LayoutUnavailableNotification() {}
 
 private:
     HRESULT _AdviseTextLayoutSink();
@@ -47,7 +45,9 @@ private:
 private:
     ITfRange* _pRangeComposition;
     ITfContext* _pContextDocument;
-    TfEditCookie _tfEditCookie;
+    ULONG _layoutGeneration = 1;
+    bool _retryPending = false;
+    bool _readingLayout = false;
     CDIME* _pTextService;
     DWORD _dwCookieTextLayoutSink;
     LONG _refCount;

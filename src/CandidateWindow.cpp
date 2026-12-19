@@ -11,6 +11,7 @@
 #include "StatusWindow.h"
 #include "ContextMenu.h"
 #include "ConfigDialog.h"
+#include "DebugLog.h"
 
 namespace
 {
@@ -217,7 +218,9 @@ CCandidateWindow::CCandidateWindow(_In_ CANDWNDCALLBACK pfnCallback, _In_ void *
 
 CCandidateWindow::~CCandidateWindow()
 {
-    _ClearList();
+    _ReleaseBuffer();
+    if (_iconDC) DeleteDC(_iconDC);
+    if (_tagFont) DeleteObject(_tagFont);
     _DeleteShadowWnd();
 }
 
@@ -245,7 +248,7 @@ BOOL CCandidateWindow::_Create(ATOM atom, _In_ UINT wndWidth, _In_opt_ HWND pare
         goto Exit;
     }
 
-    _ResizeWindow();
+    _UpdateMetrics();
 
 Exit:
     return ret;
@@ -308,34 +311,47 @@ static int DimeSelectIconPixelHeight(UINT dpi)
     return 32;                   // 250% and above
 }
 
-void CCandidateWindow::_ResizeWindow()
+void CCandidateWindow::_UpdateMetrics()
 {
-    // Row height follows the DPI so text is never dwarfed by fixed padding.
-    UINT dpi = DimeGetWindowDpi(_GetWnd());
-    _cyRow = static_cast<int>(CANDWND_ROW_WIDTH * (static_cast<float>(dpi) / DIME_REFERENCE_DPI) + 0.5f);
-    // Status icons pick a preferred pixel size per display-scaling tier (same
-    // tiers as the candidate font), never below 16px so they stay legible.
-    _iconSize = DimeSelectIconPixelHeight(dpi);
+    if (_layoutDpi && _measuredFont == Global::defaultlFontHandle) return;
 
-    // Keep text metrics / row height in sync with the live candidate font
-    // (auto DPI tier or a user-chosen fixed size from the settings dialog).
-    HWND hwnd = _GetWnd();
-    if (hwnd != nullptr && Global::defaultlFontHandle != nullptr)
+    HDC dc = GetDC(_GetWnd());
+    if (!dc) return;
+    _layoutDpi = DimeGetWindowDpi(_GetWnd());
+    _measuredFont = Global::defaultlFontHandle;
+    _iconSize = DimeSelectIconPixelHeight(_layoutDpi);
+    HFONT old = _measuredFont ? (HFONT)SelectObject(dc, _measuredFont) : nullptr;
+    GetTextMetrics(dc, &_TextMetric);
+    _cyRow = max(_TextMetric.tmHeight, static_cast<int>(
+        CANDWND_ROW_WIDTH * (static_cast<float>(_layoutDpi) / DIME_REFERENCE_DPI) + 0.5f));
+
+    for (int digit = 0; digit < 10; ++digit)
     {
-        HDC dc = GetDC(hwnd);
-        if (dc != nullptr)
-        {
-            HFONT hOld = (HFONT)SelectObject(dc, Global::defaultlFontHandle);
-            GetTextMetrics(dc, &_TextMetric);
-            SelectObject(dc, hOld);
-            ReleaseDC(hwnd, dc);
-            if (_TextMetric.tmHeight > _cyRow)
-            {
-                _cyRow = _TextMetric.tmHeight;
-            }
-        }
+        WCHAR label[] = {static_cast<WCHAR>(L'0' + digit), L'.', L' '};
+        SIZE size = {};
+        GetTextExtentPoint32W(dc, label, 3, &size);
+        _numberWidths[digit] = size.cx;
     }
 
+    if (_tagFont) DeleteObject(_tagFont);
+    LOGFONTW lf = {};
+    if (_measuredFont) GetObjectW(_measuredFont, sizeof(lf), &lf);
+    lf.lfHeight = -_iconSize;
+    lf.lfWidth = 0;
+    _tagFont = CreateFontIndirectW(&lf);
+    HFONT previous = _tagFont ? (HFONT)SelectObject(dc, _tagFont) : nullptr;
+    GetTextExtentPoint32W(dc, L"全", 1, &_tagSizes[0]);
+    GetTextExtentPoint32W(dc, L"常", 1, &_tagSizes[1]);
+    if (previous) SelectObject(dc, previous);
+    if (old) SelectObject(dc, old);
+    ReleaseDC(_GetWnd(), dc);
+}
+
+void CCandidateWindow::_ResizeWindow()
+{
+    if (!_IsActiveInputLayout()) return;
+    _UpdateMetrics();
+    const UINT dpi = _layoutDpi ? _layoutDpi : 96;
     // 每次从基准宽度重算. 临时英文加宽后退出时要缩回去, 不能用上一帧的 _cxTitle 当下限.
     // Width is authored at 125% (CAND_WINDOW_WIDTH_PX); scale like _cyRow so
     // high-DPI displays stay proportional to the font instead of looking skinny.
@@ -353,24 +369,11 @@ void CCandidateWindow::_ResizeWindow()
     }
     _cxTitle = minWidth;
 
-    int candidateListPageCnt = _IsActiveInputLayout() ? static_cast<int>(_pIndexRange->Count()) : 0;
-    int encodingRows = (_IsActiveInputLayout() ? 1 : 0);
-    int totalRows = encodingRows + candidateListPageCnt;
-    if (totalRows <= 0)
-    {
-        return;
-    }
-
-    int x = 0;
-    int y = 0;
-    RECT rcWnd = {0, 0, 0, 0};
-    if (_GetWindowRect(&rcWnd))
-    {
-        x = rcWnd.left;
-        y = rcWnd.top;
-    }
-
-    CBaseWindow::_Resize(x, y, _cxTitle, _cyRow * totalRows, FALSE);
+    const int height = _cyRow * (1 + _pIndexRange->Count());
+    RECT rc = {};
+    if (!_GetWindowRect(&rc)) return;
+    if (rc.right - rc.left == _cxTitle && rc.bottom - rc.top == height) return;
+    CBaseWindow::_Resize(rc.left, rc.top, _cxTitle, height, FALSE);
 }
 
 void CCandidateWindow::_UpdateLayout()
@@ -386,6 +389,8 @@ void CCandidateWindow::_UpdateLayout()
 
 void CCandidateWindow::_Move(int x, int y, BOOL fRedraw)
 {
+    RECT rc = {};
+    if (_GetWindowRect(&rc) && rc.left == x && rc.top == y) return;
     CBaseWindow::_Move(x, y, fRedraw);
 }
 
@@ -397,11 +402,10 @@ void CCandidateWindow::_Move(int x, int y, BOOL fRedraw)
 
 void CCandidateWindow::_Show(BOOL isShowWnd)
 {
-    if (_pShadowWnd)
-    {
-        _pShadowWnd->_Show(isShowWnd);
-    }
     CBaseWindow::_Show(isShowWnd);
+    // WM_SHOWWINDOW normally synchronizes the shadow.
+    if (_pShadowWnd && (_pShadowWnd->_IsWindowVisible() != FALSE) != (isShowWnd != FALSE))
+        _pShadowWnd->_Show(isShowWnd);
 }
 
 //+---------------------------------------------------------------------------
@@ -431,43 +435,22 @@ VOID CCandidateWindow::_SetFillColor(_In_ HBRUSH hBrush)
 
 const int PageCountPosition = 1;
 
-static int _CandidateStringLeft(_In_ HDC dcHandle, _In_ int cxLine, _In_ PCWSTR numberString)
-{
-    SIZE size = {0};
-    int numberLen = (int)wcslen(numberString);
-    if (numberLen > 0)
-    {
-        GetTextExtentPoint32(dcHandle, numberString, numberLen, &size);
-    }
-    return PageCountPosition * cxLine + size.cx;
-}
-
-static int _CandidateTextColumnLeft(_In_ HDC dcHandle, _In_ int cxLine)
-{
-    // 序号均为单字符 (1-9, 0), 格式为 "N. ".
-    return _CandidateStringLeft(dcHandle, cxLine, L"8. ");
-}
-
 LRESULT CALLBACK CCandidateWindow::_WindowProcCallback(_In_ HWND wndHandle, UINT uMsg, _In_ WPARAM wParam, _In_ LPARAM lParam)
 {
     switch (uMsg)
     {
-    case WM_CREATE:
-        {
-            HDC dcHandle = nullptr;
-
-            dcHandle = GetDC(wndHandle);
-            if (dcHandle)
-            {
-                HFONT hFontOld = (HFONT)SelectObject(dcHandle, Global::defaultlFontHandle);
-                GetTextMetrics(dcHandle, &_TextMetric);
-
-                _cxTitle = static_cast<int>(_wndWidth);
-                SelectObject(dcHandle, hFontOld);
-                ReleaseDC(wndHandle, dcHandle);
-            }
-        }
-        return 0;
+    case WM_SETTINGCHANGE:
+    case WM_DISPLAYCHANGE:
+#ifdef WM_DPICHANGED
+    case WM_DPICHANGED:
+#endif
+        _layoutDpi = 0;
+        if (_iconDC) DeleteDC(_iconDC);
+        _iconDC = nullptr;
+        _ReleaseBuffer();
+        _UpdateLayout();
+        InvalidateRect(wndHandle, nullptr, FALSE);
+        break;
 
     case WM_DESTROY:
         _DeleteShadowWnd();
@@ -504,8 +487,6 @@ LRESULT CALLBACK CCandidateWindow::_WindowProcCallback(_In_ HWND wndHandle, UINT
                 {
                     pWndPos->flags |= SWP_NOZORDER;
                 }
-
-                _pShadowWnd->_OnOwnerWndMoved((pWndPos->flags & SWP_NOSIZE) == 0);
             }
         }
         break;
@@ -519,22 +500,30 @@ LRESULT CALLBACK CCandidateWindow::_WindowProcCallback(_In_ HWND wndHandle, UINT
         break;
 
     case WM_ERASEBKGND:
-        {
-            HDC dcHandle = (HDC)wParam;
-            RECT rc = {0, 0, 0, 0};
-            GetClientRect(wndHandle, &rc);
-            FillRect(dcHandle, &rc, _brshBkColor ? _brshBkColor : (HBRUSH)(COLOR_WINDOW + 1));
-        }
-        return 1;
+        return 1; // _OnPaint covers the entire invalid region.
 
     case WM_PAINT:
         {
-            HDC dcHandle = nullptr;
-            PAINTSTRUCT ps;
-
-            dcHandle = BeginPaint(wndHandle, &ps);
-            _OnPaint(dcHandle, &ps);
-            _DrawBorder(wndHandle, 1);
+            PAINTSTRUCT ps = {};
+            HDC dc = BeginPaint(wndHandle, &ps);
+            if (dc && !IsRectEmpty(&ps.rcPaint))
+            {
+                DIME_CANDIDATE_TIMER(L"paint");
+                RECT client = {};
+                GetClientRect(wndHandle, &client);
+                if (_EnsureBuffer(dc, client.right, client.bottom))
+                {
+                    _OnPaint(_bufferDC, &ps);
+                    const RECT& r = ps.rcPaint;
+                    if (!BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                                _bufferDC, r.left, r.top, SRCCOPY))
+                        _OnPaint(dc, &ps);
+                }
+                else
+                {
+                    _OnPaint(dc, &ps);
+                }
+            }
             EndPaint(wndHandle, &ps);
         }
         return 0;
@@ -613,26 +602,76 @@ void CCandidateWindow::_HandleMouseMsg(_In_ UINT mouseMsg, _In_ POINT point)
 //
 //----------------------------------------------------------------------------
 
+void CCandidateWindow::_ReleaseBuffer()
+{
+    if (_bufferDC && _bufferOldBitmap) SelectObject(_bufferDC, _bufferOldBitmap);
+    if (_bufferDC) DeleteDC(_bufferDC);
+    if (_bufferBitmap) DeleteObject(_bufferBitmap);
+    _bufferDC = nullptr;
+    _bufferBitmap = nullptr;
+    _bufferOldBitmap = nullptr;
+    _bufferSize = {};
+}
+
+bool CCandidateWindow::_EnsureBuffer(HDC dc, int width, int height)
+{
+    if (width <= 0 || height <= 0) return false;
+    if (_bufferDC && _bufferSize.cx == width && _bufferSize.cy == height) return true;
+    _ReleaseBuffer();
+    _bufferDC = CreateCompatibleDC(dc);
+    _bufferBitmap = CreateCompatibleBitmap(dc, width, height);
+    if (!_bufferDC || !_bufferBitmap)
+    {
+        _ReleaseBuffer();
+        return false;
+    }
+    _bufferOldBitmap = (HBITMAP)SelectObject(_bufferDC, _bufferBitmap);
+    if (!_bufferOldBitmap)
+    {
+        _ReleaseBuffer();
+        return false;
+    }
+    _bufferSize = {width, height};
+    return true;
+}
+
+void CCandidateWindow::_InvalidateList()
+{
+    RECT rc = {};
+    _GetClientRect(&rc);
+    rc.top = _GetEncodingRowHeight();
+    if (_GetWnd()) InvalidateRect(_GetWnd(), &rc, FALSE);
+}
+
+void CCandidateWindow::_InvalidateHeader()
+{
+    RECT rc = {};
+    _GetClientRect(&rc);
+    rc.bottom = _GetEncodingRowHeight();
+    if (_GetWnd()) InvalidateRect(_GetWnd(), &rc, FALSE);
+}
+
 void CCandidateWindow::_OnPaint(_In_ HDC dcHandle, _In_ PAINTSTRUCT *pPaintStruct)
 {
+    _UpdateMetrics();
     SetBkMode(dcHandle, TRANSPARENT);
 
     HFONT hFontOld = (HFONT)SelectObject(dcHandle, Global::defaultlFontHandle);
 
     FillRect(dcHandle, &pPaintStruct->rcPaint, _brshBkColor);
 
-    // Layout from the client origin. rcPaint is only the clip (BeginPaint);
-    // using it as the row origin misplaces text on partial invalidates.
+    // Layout from the client origin. Only rcPaint is copied to the window,
+    // so its top-left must not be used as the row origin.
     RECT rcClient = {0};
     _GetClientRect(&rcClient);
 
     int yOffset = _GetEncodingRowHeight();
-    if (yOffset > 0)
+    if (yOffset > 0 && pPaintStruct->rcPaint.top < yOffset)
     {
         _DrawHeaderRow(dcHandle, &rcClient);
     }
 
-    if (_IsActiveInputLayout())
+    if (_IsActiveInputLayout() && pPaintStruct->rcPaint.bottom > yOffset)
     {
         UINT currentPageIndex = 0;
         UINT currentPage = 0;
@@ -648,6 +687,7 @@ void CCandidateWindow::_OnPaint(_In_ HDC dcHandle, _In_ PAINTSTRUCT *pPaintStruc
     }
 
     SelectObject(dcHandle, hFontOld);
+    _DrawBorder(dcHandle, rcClient);
 }
 
 //+---------------------------------------------------------------------------
@@ -757,55 +797,30 @@ int CCandidateWindow::_GetEncodingRowHeight() const
 
 void CCandidateWindow::_SetInputModeStatus(BOOL isFullWidth, BOOL isChinesePunctuation)
 {
-    BOOL changed = (_isFullWidth != isFullWidth) || (_isChinesePunctuation != isChinesePunctuation);
+    // The presenter paints once after all input state has been synchronized.
     _isFullWidth = isFullWidth;
     _isChinesePunctuation = isChinesePunctuation;
-    if (changed)
-    {
-        _RepaintNow();
-    }
 }
 
 void CCandidateWindow::_SetPinyinMode(BOOL isPinyinMode)
 {
-    if (!isPinyinMode)
-    {
-        // 退出拼音态时清前缀, 避免 Refresh 顺序导致残留一帧.
-        _hasPinyinPrefixZ = FALSE;
-    }
-    if (_isPinyinMode != isPinyinMode)
-    {
-        _isPinyinMode = isPinyinMode;
-        _RepaintNow();
-    }
+    _isPinyinMode = isPinyinMode;
+    if (!isPinyinMode) _hasPinyinPrefixZ = FALSE;
 }
 
 void CCandidateWindow::_SetPinyinPrefixZ(BOOL hasPinyinPrefixZ)
 {
-    if (_hasPinyinPrefixZ != hasPinyinPrefixZ)
-    {
-        _hasPinyinPrefixZ = hasPinyinPrefixZ;
-        _ResizeWindow();
-        _RepaintNow();
-    }
+    _hasPinyinPrefixZ = hasPinyinPrefixZ;
 }
 
 void CCandidateWindow::_SetOnlyCommonMode(BOOL isOnlyCommon)
 {
-    if (_isOnlyCommon != isOnlyCommon)
-    {
-        _isOnlyCommon = isOnlyCommon;
-        _RepaintNow();
-    }
+    _isOnlyCommon = isOnlyCommon;
 }
 
 void CCandidateWindow::_SetEnglishMode(BOOL isEnglishMode)
 {
-    if (_isEnglishMode != isEnglishMode)
-    {
-        _isEnglishMode = isEnglishMode;
-        _RepaintNow();
-    }
+    _isEnglishMode = isEnglishMode;
 }
 
 //+---------------------------------------------------------------------------
@@ -827,24 +842,13 @@ void CCandidateWindow::_DrawResourceIcon(_In_ HDC dcHandle, int x, int y, int si
         return;
     }
 
-    HDC hdcScreen = GetDC(nullptr);
-    if (!hdcScreen)
-    {
-        return;
-    }
-
-    HDC hdcMem = CreateCompatibleDC(hdcScreen);
-    ReleaseDC(nullptr, hdcScreen);
-    if (!hdcMem)
-    {
-        return;
-    }
-
-    HBITMAP hOldBitmap = (HBITMAP)SelectObject(hdcMem, hBitmap);
+    if (!_iconDC) _iconDC = CreateCompatibleDC(dcHandle);
+    if (!_iconDC) return;
+    HBITMAP old = (HBITMAP)SelectObject(_iconDC, hBitmap);
+    if (!old) return;
     BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-    GdiAlphaBlend(dcHandle, x, y, size, size, hdcMem, 0, 0, size, size, blend);
-    SelectObject(hdcMem, hOldBitmap);
-    DeleteDC(hdcMem);
+    GdiAlphaBlend(dcHandle, x, y, size, size, _iconDC, 0, 0, size, size, blend);
+    SelectObject(_iconDC, old);
 }
 
 //+---------------------------------------------------------------------------
@@ -873,53 +877,6 @@ void CCandidateWindow::ClearStatusIconCache()
 //
 //----------------------------------------------------------------------------
 
-// 标题行右侧图标区的左边界. 英文态不画图标, 返回右边缘.
-// 常/全 取两者较宽的一个, 切换时编码裁切位置不变.
-static int StatusIconsLeftEdge(_In_ HDC dcHandle, int iconSize, _In_ const RECT *prc, BOOL isEnglishMode)
-{
-    if (prc == nullptr)
-    {
-        return 0;
-    }
-    if (isEnglishMode)
-    {
-        return prc->right;
-    }
-
-    const int iconGap = static_cast<int>(4.0f * static_cast<float>(iconSize) / 16.0f + 0.5f);
-    const int rightMargin = CANDWND_BORDER_WIDTH + 2;
-    int tagWidth = iconSize;
-
-    LOGFONTW lf = {};
-    if (Global::defaultlFontHandle != nullptr)
-    {
-        GetObjectW(Global::defaultlFontHandle, sizeof(lf), &lf);
-    }
-    lf.lfHeight = -iconSize;
-    lf.lfWidth = 0;
-    HFONT hTag = CreateFontIndirectW(&lf);
-    if (hTag != nullptr)
-    {
-        HFONT hOld = (HFONT)SelectObject(dcHandle, hTag);
-        if (hOld != nullptr)
-        {
-            SIZE sz = {};
-            if (GetTextExtentPoint32(dcHandle, L"常", 1, &sz) && sz.cx > tagWidth)
-            {
-                tagWidth = sz.cx;
-            }
-            if (GetTextExtentPoint32(dcHandle, L"全", 1, &sz) && sz.cx > tagWidth)
-            {
-                tagWidth = sz.cx;
-            }
-            SelectObject(dcHandle, hOld);
-        }
-        DeleteObject(hTag);
-    }
-
-    return prc->right - (rightMargin + tagWidth + iconGap + iconSize + iconGap + iconSize);
-}
-
 void CCandidateWindow::_DrawStatusIcons(_In_ HDC dcHandle, _In_ RECT *prc)
 {
     // In temporary English mode the status icons are hidden; the "英" tag on
@@ -946,20 +903,14 @@ void CCandidateWindow::_DrawStatusIcons(_In_ HDC dcHandle, _In_ RECT *prc)
         // same pixel size as the icons. The global font may be smaller at low
         // DPI (e.g. 14px text vs 16px icon at 100%), which would look off.
         const WCHAR onlyCommonCh = _isOnlyCommon ? L'常' : L'全';
-        LOGFONTW lf = {0};
-        GetObjectW(Global::defaultlFontHandle, sizeof(lf), &lf);
-        lf.lfHeight = -iconSize;
-        HFONT hTagFont = CreateFontIndirectW(&lf);
-        HFONT hOldFont = hTagFont ? (HFONT)SelectObject(dcHandle, hTagFont) : nullptr;
-        SIZE charSize = {0};
-        GetTextExtentPoint32(dcHandle, &onlyCommonCh, 1, &charSize);
+        HFONT hOldFont = _tagFont ? (HFONT)SelectObject(dcHandle, _tagFont) : nullptr;
+        const SIZE charSize = _tagSizes[_isOnlyCommon ? 1 : 0];
         int textY = prc->top + (cyLine - charSize.cy) / 2;
         x -= charSize.cx;
         SetTextColor(dcHandle, CANDWND_ACCENT_COLOR);
         SetBkColor(dcHandle, GetSysColor(CANDWND_HEADER_BK_SYSCOLOR));
         ExtTextOut(dcHandle, x, textY, ETO_OPAQUE, nullptr, &onlyCommonCh, 1, NULL);
         if (hOldFont) SelectObject(dcHandle, hOldFont);
-        if (hTagFont) DeleteObject(hTagFont);
         x -= iconGap;
     }
 
@@ -993,7 +944,7 @@ void CCandidateWindow::_DrawHeaderRow(_In_ HDC dcHandle, _In_ RECT *prc)
     RECT rcRow = {prc->left, prc->top, prc->right, prc->top + cyLine};
     FillRect(dcHandle, &rcRow, GetSysColorBrush(CANDWND_HEADER_BK_SYSCOLOR));
 
-    int textLeft = _CandidateTextColumnLeft(dcHandle, cxLine);
+    int textLeft = PageCountPosition * cxLine + _numberWidths[8];
 
     // "拼" tag for the temporary pinyin input mode, drawn at the far-left corner.
     // It is laid out independently of the keystroke code, which keeps its normal
@@ -1020,7 +971,11 @@ void CCandidateWindow::_DrawHeaderRow(_In_ HDC dcHandle, _In_ RECT *prc)
     }
 
     // 非英文态右侧有图标, 编码画到图标左侧为止, 避免长拼音压在图标上.
-    const int iconsLeft = StatusIconsLeftEdge(dcHandle, _iconSize, &rcRow, _isEnglishMode);
+    // Reserve the wider tag so the clipping boundary does not jump.
+    const int tagWidth = max(_iconSize, max(_tagSizes[0].cx, _tagSizes[1].cx));
+    const int gap = (_iconSize + 2) / 4;
+    const int iconsLeft = _isEnglishMode ? rcRow.right :
+        rcRow.right - (CANDWND_BORDER_WIDTH + 2 + tagWidth + 2 * (gap + _iconSize));
 
     if (_hasPinyinPrefixZ || _keystrokeCodeLen > 0)
     {
@@ -1102,19 +1057,16 @@ void CCandidateWindow::_DrawList(_In_ HDC dcHandle, _In_ UINT iIndex, _In_ RECT 
 
     RECT rc;
 
-	const size_t lenOfPageCount = 16;
     for (;
         (iIndex < _candidateList.Count()) && (pageCount < candidateListPageCnt);
         iIndex++, pageCount++)
     {
-        WCHAR pageCountString[lenOfPageCount] = {'\0'};
-        CCandidateListItem* pItemList = nullptr;
-
+        const DWORD digit = *_pIndexRange->GetAt(pageCount);
+        if (digit > 9) continue;
+        const WCHAR pageCountString[] = {static_cast<WCHAR>(L'0' + digit), L'.', L' '};
         rc.top = prc->top + pageCount * cyLine;
         rc.bottom = rc.top + cyLine;
-
-        StringCchPrintf(pageCountString, ARRAYSIZE(pageCountString), L"%d. ", (LONG)*_pIndexRange->GetAt(pageCount));
-        int textLeft = _CandidateStringLeft(dcHandle, cxLine, pageCountString);
+        const int textLeft = PageCountPosition * cxLine + _numberWidths[digit];
 
         rc.left = prc->left + PageCountPosition * cxLine;
         rc.right = prc->left + textLeft;
@@ -1123,46 +1075,26 @@ void CCandidateWindow::_DrawList(_In_ HDC dcHandle, _In_ UINT iIndex, _In_ RECT 
         SetTextColor(dcHandle, CANDWND_NUM_COLOR);
         SetBkColor(dcHandle, GetSysColor(COLOR_3DHIGHLIGHT));
 
-        ExtTextOut(dcHandle, rc.left, rc.top + cyOffset, ETO_OPAQUE, &rc, pageCountString, (UINT)wcslen(pageCountString), NULL);
+        ExtTextOut(dcHandle, rc.left, rc.top + cyOffset, ETO_OPAQUE, &rc, pageCountString, 3, NULL);
 
         rc.left = prc->left + textLeft;
         rc.right = prc->right;
 
-        pItemList = _candidateList.GetAt(iIndex);
+        const auto item = _candidateList.GetAt(iIndex);
 
         // Candidate Font Color And BK (no per-row selection highlight)
         SetTextColor(dcHandle, _crTextColor);
         SetBkColor(dcHandle, GetSysColor(COLOR_3DHIGHLIGHT));
 
-        ExtTextOut(dcHandle, prc->left + textLeft, rc.top + cyOffset, ETO_OPAQUE, &rc, pItemList->_ItemString.Get(), (DWORD)pItemList->_ItemString.GetLength(), NULL);
-
-        DWORD_PTR suffixLen = pItemList->_FindKeyCode.GetLength();
-        if (suffixLen > 0)
+        ExtTextOut(dcHandle, prc->left + textLeft, rc.top + cyOffset, ETO_OPAQUE, &rc,
+                   item.text, static_cast<UINT>(item.length), nullptr);
+        if (item.suffixLength)
         {
-            SIZE itemSize = {0};
-            GetTextExtentPoint32(dcHandle, pItemList->_ItemString.Get(), (int)pItemList->_ItemString.GetLength(), &itemSize);
-
-            int suffixLeft = prc->left + textLeft + itemSize.cx;
-            // Encoding code shown in the default num color (no selection tint).
+            SIZE itemSize = {};
+            GetTextExtentPoint32(dcHandle, item.text, static_cast<int>(item.length), &itemSize);
             SetTextColor(dcHandle, CANDWND_NUM_COLOR);
-            // 不用 ETO_OPAQUE, 避免背景矩形从 textLeft 起涂掉已绘制的汉字.
-
-            // Lowercase the encoding for display.
-            WCHAR* pSuffixLower = new (std::nothrow) WCHAR[suffixLen + 1];
-            if (pSuffixLower)
-            {
-                for (DWORD_PTR k = 0; k < suffixLen; k++)
-                {
-                    pSuffixLower[k] = _ToLowerChar(pItemList->_FindKeyCode.Get()[k]);
-                }
-                pSuffixLower[suffixLen] = L'\0';
-                ExtTextOut(dcHandle, suffixLeft, rc.top + cyOffset, 0, nullptr, pSuffixLower, (DWORD)suffixLen, NULL);
-                delete [] pSuffixLower;
-            }
-            else
-            {
-                ExtTextOut(dcHandle, suffixLeft, rc.top + cyOffset, 0, nullptr, pItemList->_FindKeyCode.Get(), (DWORD)suffixLen, NULL);
-            }
+            ExtTextOut(dcHandle, prc->left + textLeft + itemSize.cx, rc.top + cyOffset,
+                       0, nullptr, item.suffix, static_cast<UINT>(item.suffixLength), nullptr);
         }
     }
     for (; (pageCount < candidateListPageCnt); pageCount++)
@@ -1171,7 +1103,7 @@ void CCandidateWindow::_DrawList(_In_ HDC dcHandle, _In_ UINT iIndex, _In_ RECT 
         rc.bottom = rc.top + cyLine;
 
         rc.left   = prc->left + PageCountPosition * cxLine;
-        rc.right  = prc->left + _CandidateTextColumnLeft(dcHandle, cxLine);
+        rc.right  = prc->left + PageCountPosition * cxLine + _numberWidths[8];
 
         FillRect(dcHandle, &rc, (HBRUSH)(COLOR_3DHIGHLIGHT+1));
     }
@@ -1203,94 +1135,21 @@ void CCandidateWindow::_DrawEnglishHint(_In_ HDC dcHandle, _In_ RECT *prc)
 // _DrawBorder
 //
 //----------------------------------------------------------------------------
-void CCandidateWindow::_DrawBorder(_In_ HWND wndHandle, _In_ int cx)
+void CCandidateWindow::_DrawBorder(HDC dc, const RECT& client)
 {
-    RECT rcWnd;
-
-    HDC dcHandle = GetWindowDC(wndHandle);
-
-    GetWindowRect(wndHandle, &rcWnd);
-    // zero based
-    OffsetRect(&rcWnd, -rcWnd.left, -rcWnd.top); 
-
-    HPEN hPen = CreatePen(PS_SOLID, cx, CANDWND_BORDER_COLOR);
-    HPEN hPenOld = (HPEN)SelectObject(dcHandle, hPen);
-    HBRUSH hBorderBrush = (HBRUSH)GetStockObject(NULL_BRUSH);
-    HBRUSH hBorderBrushOld = (HBRUSH)SelectObject(dcHandle, hBorderBrush);
-
-    Rectangle(dcHandle, rcWnd.left, rcWnd.top, rcWnd.right, rcWnd.bottom);
-
-    SelectObject(dcHandle, hPenOld);
-    SelectObject(dcHandle, hBorderBrushOld);
-    DeleteObject(hPen);
-    // Do not DeleteObject stock brushes from GetStockObject.
-    ReleaseDC(wndHandle, dcHandle);
-
+    HGDIOBJ oldPen = SelectObject(dc, GetStockObject(DC_PEN));
+    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    COLORREF oldColor = SetDCPenColor(dc, CANDWND_BORDER_COLOR);
+    Rectangle(dc, client.left, client.top, client.right, client.bottom);
+    SetDCPenColor(dc, oldColor);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
 }
 
-//+---------------------------------------------------------------------------
-//
-// _AddString
-//
-//----------------------------------------------------------------------------
-
-void CCandidateWindow::_AddString(_Inout_ CCandidateListItem *pCandidateItem, _In_ BOOL isAddFindKeyCode)
+void CCandidateWindow::_AddString(_Inout_ CCandidateListItem *item, _In_ BOOL showCode)
 {
-    DWORD_PTR dwItemString = pCandidateItem->_ItemString.GetLength();
-    const WCHAR* pwchString = nullptr;
-    if (dwItemString)
-    {
-        pwchString = new (std::nothrow) WCHAR[ dwItemString ];
-        if (!pwchString)
-        {
-            return;
-        }
-        memcpy((void*)pwchString, pCandidateItem->_ItemString.Get(), dwItemString * sizeof(WCHAR));
-    }
-
-    DWORD_PTR itemWildcard = pCandidateItem->_FindKeyCode.GetLength();
-    const WCHAR* pwchWildcard = nullptr;
-    if (itemWildcard && isAddFindKeyCode)
-    {
-        pwchWildcard = new (std::nothrow) WCHAR[ itemWildcard ];
-        if (!pwchWildcard)
-        {
-            if (pwchString)
-            {
-                delete [] pwchString;
-            }
-            return;
-        }
-        memcpy((void*)pwchWildcard, pCandidateItem->_FindKeyCode.Get(), itemWildcard * sizeof(WCHAR));
-    }
-
-    CCandidateListItem* pLI = nullptr;
-    pLI = _candidateList.Append();
-    if (!pLI)
-    {
-        if (pwchString)
-        {
-            delete [] pwchString;
-            pwchString = nullptr;
-        }
-        if (pwchWildcard)
-        {
-            delete [] pwchWildcard;
-            pwchWildcard = nullptr;
-        }
-        return;
-    }
-
-    if (pwchString)
-    {
-        pLI->_ItemString.Set(pwchString, dwItemString);
-    }
-    if (pwchWildcard)
-    {
-        pLI->_FindKeyCode.Set(pwchWildcard, itemWildcard);
-    }
-
-    return;
+    _candidateList.Append(item->_ItemString.Get(), item->_ItemString.GetLength(),
+                          item->_FindKeyCode.Get(), showCode ? item->_FindKeyCode.GetLength() : 0);
 }
 
 //+---------------------------------------------------------------------------
@@ -1311,25 +1170,10 @@ void CCandidateWindow::_SetKeystrokeCode(_In_reads_(length) const WCHAR *pwch, D
         _keystrokeCode[copyLen] = L'\0';
         _keystrokeCodeLen = copyLen;
     }
-
-    _ResizeWindow();
 }
-
-//+---------------------------------------------------------------------------
-//
-// _ClearList
-//
-//----------------------------------------------------------------------------
 
 void CCandidateWindow::_ClearList()
 {
-    for (UINT index = 0; index < _candidateList.Count(); index++)
-    {
-        CCandidateListItem* pItemList = nullptr;
-        pItemList = _candidateList.GetAt(index);
-        delete [] pItemList->_ItemString.Get();
-        delete [] pItemList->_FindKeyCode.Get();
-    }
     _currentSelection = 0;
     _candidateList.Clear();
     _PageIndex.Clear();
@@ -1356,52 +1200,17 @@ void CCandidateWindow::_SetScrollInfo(_In_ int nMax, _In_ int nPage)
 
 DWORD CCandidateWindow::_GetCandidateString(_In_ int iIndex, _Outptr_result_maybenull_z_ const WCHAR **ppwchCandidateString)
 {
-    CCandidateListItem* pItemList = nullptr;
-
-    if (iIndex < 0 )
-    {
-        *ppwchCandidateString = nullptr;
-        return 0;
-    }
-
-    UINT index = static_cast<UINT>(iIndex);
-	
-	if (index >= _candidateList.Count())
-    {
-        *ppwchCandidateString = nullptr;
-        return 0;
-    }
-
-    pItemList = _candidateList.GetAt(iIndex);
-    if (ppwchCandidateString)
-    {
-        *ppwchCandidateString = pItemList->_ItemString.Get();
-    }
-    return (DWORD)pItemList->_ItemString.GetLength();
+    if (!ppwchCandidateString) return 0;
+    *ppwchCandidateString = nullptr;
+    if (iIndex < 0 || static_cast<UINT>(iIndex) >= _candidateList.Count()) return 0;
+    const auto item = _candidateList.GetAt(iIndex);
+    *ppwchCandidateString = item.text;
+    return static_cast<DWORD>(item.length);
 }
-
-//+---------------------------------------------------------------------------
-//
-// _GetSelectedCandidateString
-//
-//----------------------------------------------------------------------------
 
 DWORD CCandidateWindow::_GetSelectedCandidateString(_Outptr_result_maybenull_ const WCHAR **ppwchCandidateString)
 {
-    CCandidateListItem* pItemList = nullptr;
-
-    if (_currentSelection >= _candidateList.Count())
-    {
-        *ppwchCandidateString = nullptr;
-        return 0;
-    }
-
-    pItemList = _candidateList.GetAt(_currentSelection);
-    if (ppwchCandidateString)
-    {
-        *ppwchCandidateString = pItemList->_ItemString.Get();
-    }
-    return (DWORD)pItemList->_ItemString.GetLength();
+    return _GetCandidateString(static_cast<int>(_currentSelection), ppwchCandidateString);
 }
 
 //+---------------------------------------------------------------------------
@@ -1637,6 +1446,17 @@ HRESULT CCandidateWindow::_GetPageIndex(UINT *pIndex, _In_ UINT uSize, _Inout_ U
 // _SetPageIndex
 //
 //----------------------------------------------------------------------------
+
+void CCandidateWindow::_ResetPageIndex(UINT perPage)
+{
+    // Reuse the page vector and keep page zero even for a code-only window.
+    _PageIndex.Clear();
+    if (!perPage) return;
+    const UINT count = _candidateList.Count();
+    const UINT pages = count ? 1 + (count - 1) / perPage : 1;
+    for (UINT i = 0; i < pages; ++i)
+        *_PageIndex.Append() = i * perPage;
+}
 
 HRESULT CCandidateWindow::_SetPageIndex(UINT *pIndex, _In_ UINT uPageCnt)
 {

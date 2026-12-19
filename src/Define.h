@@ -20,7 +20,7 @@
 #define PINYIN_MAX_CODE_LENGTH  24
 #define ENGLISH_MAX_CODE_LENGTH 32
 #define WUBI_WILDCARD_CHAR      L'Z'
-#define WUBI_INITIAL_CANDIDATE_PAGES  5
+#define CANDIDATE_BATCH_PAGES  5
 
 // 码表命令词前缀 (结果串以 CMD: 开头时由引擎展开或拦截).
 #define DIME_CMD_PREFIX         L"CMD:"

@@ -69,7 +69,7 @@ public:
     STDMETHODIMP ShowCandidateNumbers(_Out_ BOOL *pIsShow); 
     STDMETHODIMP FinalizeExactCompositionString();
 
-    virtual HRESULT _StartCandidateList(TfClientId tfClientId, _In_ ITfDocumentMgr *pDocumentMgr, _In_ ITfContext *pContextDocument, TfEditCookie ec, _In_ ITfRange *pRangeComposition, UINT wndWidth);
+    virtual HRESULT _StartCandidateList(TfClientId tfClientId, _In_ ITfDocumentMgr *pDocumentMgr, _In_ ITfContext *pContextDocument, _In_opt_ ITfRange *pRangeComposition, UINT wndWidth);
     void _EndCandidateList();
 
     void _SetText(_In_ CDIMEArray<CCandidateListItem> *pCandidateList, BOOL isAddFindKeyCode);
@@ -85,15 +85,15 @@ public:
     BOOL _SetSelection(_In_ int selectedIndex);
     BOOL _MovePage(_In_ int offSet);
 
-    void _MoveWindowToTextExt();
-    void _RefreshCandidateContent(_In_opt_ CStringRange *pKeystrokeCode, _In_opt_ CDIMEArray<CCandidateListItem> *pCandidateList);
+    void _RefreshCandidateContent(TfEditCookie ec, _In_opt_ CStringRange *pKeystrokeCode, _In_opt_ CDIMEArray<CCandidateListItem> *pCandidateList);
     void _RefreshInputModeStatus();
-    void _PresentCandidateWindow();
+    void _PresentCandidateWindow(TfEditCookie ec = TF_INVALID_EDIT_COOKIE);
     BOOL HasCandidateWindow() const { return _pCandidateWnd != nullptr; }
 
     // CTfTextLayoutSink
     virtual VOID _LayoutChangeNotification(_In_ RECT *lpRect);
     virtual VOID _LayoutDestroyNotification();
+    virtual VOID _LayoutUnavailableNotification();
 
     // Event for ITfThreadFocusSink
     virtual HRESULT OnSetThreadFocus();
@@ -124,7 +124,7 @@ private:
 
     void AddCandidateToCandidateListUI(_In_ CDIMEArray<CCandidateListItem> *pCandidateList, BOOL isAddFindKeyCode);
 
-    void SetPageIndexWithScrollInfo(_In_ CDIMEArray<CCandidateListItem> *pCandidateList);
+    void SetPageIndexWithScrollInfo();
     void _SyncInputModeStatus();
     BOOL _ExpandCandidateListIfNeeded();
     BOOL _NeedsExpandBeforePageDown(_In_ int pageOffset) const;
@@ -136,6 +136,9 @@ protected:
 
 private:
 
+    bool _showWhenPositioned = false;
+    bool _hasPositioned = false;
+    bool _focusLost = false;
     HWND _parentWndHandle;
     ATOM _atom;
     CCandidateRange* _pIndexRange;

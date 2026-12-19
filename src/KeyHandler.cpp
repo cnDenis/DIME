@@ -165,8 +165,7 @@ BOOL CDIME::_TryApplyCmdEng(_In_ const CStringRange *pCandidate, TfEditCookie ec
     }
     if (_pCandidateListUIPresenter)
     {
-        _pCandidateListUIPresenter->_UpdateEditCookie(ec);
-        _pCandidateListUIPresenter->_RefreshCandidateContent(&keystroke, nullptr);
+        _pCandidateListUIPresenter->_RefreshCandidateContent(ec, &keystroke, nullptr);
     }
 
     return TRUE;
@@ -252,8 +251,7 @@ HRESULT CDIME::_HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContex
         }
         if (_pCandidateListUIPresenter)
         {
-            _pCandidateListUIPresenter->_UpdateEditCookie(ec);
-            _pCandidateListUIPresenter->_RefreshCandidateContent(&emptyKey, nullptr);
+            _pCandidateListUIPresenter->_RefreshCandidateContent(ec, &emptyKey, nullptr);
         }
         goto Exit;
     }
@@ -279,8 +277,7 @@ HRESULT CDIME::_HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContex
         }
         if (_pCandidateListUIPresenter)
         {
-            _pCandidateListUIPresenter->_UpdateEditCookie(ec);
-            _pCandidateListUIPresenter->_RefreshCandidateContent(&emptyKey, nullptr);
+            _pCandidateListUIPresenter->_RefreshCandidateContent(ec, &emptyKey, nullptr);
         }
         goto Exit;
     }
@@ -367,8 +364,7 @@ HRESULT CDIME::_HandleCompositionInput(TfEditCookie ec, _In_ ITfContext *pContex
         }
         if (_pCandidateListUIPresenter)
         {
-            _pCandidateListUIPresenter->_UpdateEditCookie(ec);
-            _pCandidateListUIPresenter->_RefreshCandidateContent(&keystroke, nullptr);
+            _pCandidateListUIPresenter->_RefreshCandidateContent(ec, &keystroke, nullptr);
         }
         goto Exit;
     }
@@ -431,8 +427,7 @@ HRESULT CDIME::_HandleCompositionInputWorker(_In_ CCompositionProcessorEngine *p
             _CreateAndStartCandidate(pCompositionProcessorEngine, ec, pContext);
             if (_pCandidateListUIPresenter)
             {
-                _pCandidateListUIPresenter->_UpdateEditCookie(ec);
-                _pCandidateListUIPresenter->_RefreshCandidateContent(&emptyCodeKeystroke, nullptr);
+                _pCandidateListUIPresenter->_RefreshCandidateContent(ec, &emptyCodeKeystroke, nullptr);
             }
             return hr;
         }
@@ -468,8 +463,7 @@ HRESULT CDIME::_HandleCompositionInputWorker(_In_ CCompositionProcessorEngine *p
         _CreateAndStartCandidate(pCompositionProcessorEngine, ec, pContext);
         if (_pCandidateListUIPresenter)
         {
-            _pCandidateListUIPresenter->_UpdateEditCookie(ec);
-            _pCandidateListUIPresenter->_RefreshCandidateContent(
+            _pCandidateListUIPresenter->_RefreshCandidateContent(ec,
                 &keystroke,
                 candidateList.Count() > 0 ? &candidateList : nullptr);
         }
@@ -477,7 +471,7 @@ HRESULT CDIME::_HandleCompositionInputWorker(_In_ CCompositionProcessorEngine *p
     else if (_pCandidateListUIPresenter)
     {
         DIME_DEBUG_LOG(L"branch=refreshEmpty noCandidates noKeystroke");
-        _pCandidateListUIPresenter->_RefreshCandidateContent(nullptr, nullptr);
+        _pCandidateListUIPresenter->_RefreshCandidateContent(ec, nullptr, nullptr);
     }
     else
     {
@@ -507,8 +501,9 @@ HRESULT CDIME::_CreateAndStartCandidate(_In_ CCompositionProcessorEngine *pCompo
         _StartCompositionAt(ec, pContext);
     }
 
-    if (((_candidateMode == CANDIDATE_PHRASE) && (_pCandidateListUIPresenter))
-        || ((_candidateMode == CANDIDATE_NONE) && (_pCandidateListUIPresenter)))
+    if (_pCandidateListUIPresenter &&
+        (_candidateMode == CANDIDATE_PHRASE || _candidateMode == CANDIDATE_NONE ||
+         _pCandidateListUIPresenter->_GetContextDocument() != pContext))
     {
         // Recreate candidate list
         _pCandidateListUIPresenter->_EndCandidateList();
@@ -532,51 +527,20 @@ HRESULT CDIME::_CreateAndStartCandidate(_In_ CCompositionProcessorEngine *pCompo
 
         _candidateMode = CANDIDATE_INCREMENTAL;
         _isCandidateWithWildcard = FALSE;
-
-        // we don't cache the document manager object. So get it from pContext.
-        ITfDocumentMgr* pDocumentMgr = nullptr;
-        if (SUCCEEDED(pContext->GetDocumentMgr(&pDocumentMgr)))
-        {
-            ITfRange* pRange = nullptr;
-            if (_pComposition && SUCCEEDED(_pComposition->GetRange(&pRange)))
-            {
-                hr = _pCandidateListUIPresenter->_StartCandidateList(_tfClientId, pDocumentMgr, pContext, ec, pRange, pCompositionProcessorEngine->GetCandidateWindowWidth());
-                pRange->Release();
-            }
-            else
-            {
-                TF_SELECTION sel = {0};
-                ULONG fetched = 0;
-                if (SUCCEEDED(pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) && fetched == 1)
-                {
-                    hr = _pCandidateListUIPresenter->_StartCandidateList(_tfClientId, pDocumentMgr, pContext, ec, sel.range, pCompositionProcessorEngine->GetCandidateWindowWidth());
-                    sel.range->Release();
-                }
-            }
-            pDocumentMgr->Release();
-        }
     }
-    else if (!_pCandidateListUIPresenter->HasCandidateWindow())
+
+    if (!_pCandidateListUIPresenter->HasCandidateWindow())
     {
         ITfDocumentMgr* pDocumentMgr = nullptr;
-        if (SUCCEEDED(pContext->GetDocumentMgr(&pDocumentMgr)))
+        if (SUCCEEDED(pContext->GetDocumentMgr(&pDocumentMgr)) && pDocumentMgr)
         {
-            ITfRange* pRange = nullptr;
-            if (_pComposition && SUCCEEDED(_pComposition->GetRange(&pRange)))
-            {
-                hr = _pCandidateListUIPresenter->_StartCandidateList(_tfClientId, pDocumentMgr, pContext, ec, pRange, pCompositionProcessorEngine->GetCandidateWindowWidth());
-                pRange->Release();
-            }
-            else
-            {
-                TF_SELECTION sel = {0};
-                ULONG fetched = 0;
-                if (SUCCEEDED(pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) && fetched == 1)
-                {
-                    hr = _pCandidateListUIPresenter->_StartCandidateList(_tfClientId, pDocumentMgr, pContext, ec, sel.range, pCompositionProcessorEngine->GetCandidateWindowWidth());
-                    sel.range->Release();
-                }
-            }
+            ITfRange* range = nullptr;
+            if (_pComposition && _pContext == pContext) _pComposition->GetRange(&range);
+            // Selection can be unavailable on the first key after switching panes.
+            // Subscribe now and query the live selection under each layout read lock.
+            hr = _pCandidateListUIPresenter->_StartCandidateList(_tfClientId, pDocumentMgr,
+                pContext, range, pCompositionProcessorEngine->GetCandidateWindowWidth());
+            if (range) range->Release();
             pDocumentMgr->Release();
         }
     }
@@ -659,8 +623,7 @@ HRESULT CDIME::_RefreshActiveCandidateUI(TfEditCookie ec, _In_ ITfContext *pCont
             }
         }
 
-        _pCandidateListUIPresenter->_UpdateEditCookie(ec);
-        _pCandidateListUIPresenter->_RefreshCandidateContent(&keystroke, pList);
+        _pCandidateListUIPresenter->_RefreshCandidateContent(ec, &keystroke, pList);
     }
     else
     {
@@ -850,7 +813,7 @@ HRESULT CDIME::_HandleCompositionConvert(TfEditCookie ec, _In_ ITfContext *pCont
             ITfRange* pRange = nullptr;
             if (_pComposition && SUCCEEDED(_pComposition->GetRange(&pRange)))
             {
-                hr = _pCandidateListUIPresenter->_StartCandidateList(_tfClientId, pDocumentMgr, pContext, ec, pRange, pCompositionProcessorEngine->GetCandidateWindowWidth());
+                hr = _pCandidateListUIPresenter->_StartCandidateList(_tfClientId, pDocumentMgr, pContext, pRange, pCompositionProcessorEngine->GetCandidateWindowWidth());
                 pRange->Release();
             }
             pDocumentMgr->Release();
@@ -858,7 +821,7 @@ HRESULT CDIME::_HandleCompositionConvert(TfEditCookie ec, _In_ ITfContext *pCont
         if (SUCCEEDED(hr) && _pCandidateListUIPresenter && _pCandidateListUIPresenter->HasCandidateWindow())
         {
             _pCandidateListUIPresenter->_SetText(&candidateList, FALSE);
-            _pCandidateListUIPresenter->_PresentCandidateWindow();
+            _pCandidateListUIPresenter->_PresentCandidateWindow(ec);
         }
         else if (_pCandidateListUIPresenter && !_pCandidateListUIPresenter->HasCandidateWindow())
         {
@@ -953,9 +916,8 @@ HRESULT CDIME::_HandleCompositionBackspace(TfEditCookie ec, _In_ ITfContext *pCo
             }
             if (_pCandidateListUIPresenter)
             {
-                _pCandidateListUIPresenter->_UpdateEditCookie(ec);
                 CStringRange emptyKey;
-                _pCandidateListUIPresenter->_RefreshCandidateContent(&emptyKey, nullptr);
+                _pCandidateListUIPresenter->_RefreshCandidateContent(ec, &emptyKey, nullptr);
             }
         }
         else

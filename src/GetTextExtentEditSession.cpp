@@ -15,27 +15,21 @@
 //
 //----------------------------------------------------------------------------
 
-CGetTextExtentEditSession::CGetTextExtentEditSession(_In_ CDIME *pTextService, _In_ ITfContext *pContext, _In_ ITfContextView *pContextView, _In_ ITfRange *pRangeComposition, _In_ CTfTextLayoutSink *pTfTextLayoutSink) : CEditSessionBase(pTextService, pContext)
+CGetTextExtentEditSession::CGetTextExtentEditSession(CDIME* service, ITfContext* context,
+    CTfTextLayoutSink* sink, ULONG generation, BOOL async)
+    : CEditSessionBase(service, context), _sink(sink), _generation(generation), _async(async)
 {
-    _pContextView = pContextView;
-    _pRangeComposition = pRangeComposition;
-    _pTfTextLayoutSink = pTfTextLayoutSink;
+    // An asynchronous request can outlive the window and its original view.
+    _sink->AddRef();
 }
 
-//+---------------------------------------------------------------------------
-//
-// ITfEditSession::DoEditSession
-//
-//----------------------------------------------------------------------------
+CGetTextExtentEditSession::~CGetTextExtentEditSession()
+{
+    if (_async) _sink->_FinishLayoutRequest(_generation);
+    _sink->Release();
+}
 
 STDAPI CGetTextExtentEditSession::DoEditSession(TfEditCookie ec)
 {
-    RECT rc = {0, 0, 0, 0};
-
-    if (SUCCEEDED(CTfTextLayoutSink::GetTextExtWithFallback(ec, _pContext, _pContextView, _pRangeComposition, &rc)))
-    {
-        _pTfTextLayoutSink->_LayoutChangeNotification(&rc);
-    }
-
-    return S_OK;
+    return _sink->_RunLayoutSession(_pContext, ec, _generation, _async);
 }

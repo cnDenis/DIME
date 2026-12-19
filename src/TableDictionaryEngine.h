@@ -7,6 +7,7 @@
 #pragma once
 
 #include "BaseDictionaryEngine.h"
+#include "CandidateCursor.h"
 
 class CDictionaryIndex;
 class CBinaryDictionaryEngine;
@@ -26,11 +27,13 @@ public:
     VOID CollectWord(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CStringRange> *pWordStrings);
     VOID CollectWord(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList);
 
-    VOID CollectWordForWildcard(_In_ CStringRange *psrgKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList, UINT maxCount = 0, _Out_opt_ BOOL *pHasMore = nullptr);
+    VOID CollectWordForWildcard(_In_ CStringRange *psrgKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList, UINT maxCount = 0, _Out_opt_ BOOL *pHasMore = nullptr, DimeBinDict::CandidateCursor<wchar_t>* cursor = nullptr);
 
-    VOID CollectWordByPrefix(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList, UINT maxCount = 0, _Out_opt_ BOOL *pHasMore = nullptr);
+    VOID CollectWordByPrefix(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList, UINT maxCount = 0, _Out_opt_ BOOL *pHasMore = nullptr, DimeBinDict::CandidateCursor<wchar_t>* cursor = nullptr);
 
     VOID CollectWordFromConvertedStringForWildcard(_In_ CStringRange *pString, _Inout_ CDIMEArray<CCandidateListItem> *pItemList);
+
+    bool IsBinary() const { return _pBinary != nullptr; }
 
     // Reverse lookup used by temporary pinyin mode: find a wubi code for a
     // given candidate word so it can be displayed on the right side.

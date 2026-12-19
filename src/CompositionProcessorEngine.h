@@ -48,10 +48,11 @@ public:
     CStringRange* GetKeystrokeBuffer() { return &_keystrokeBuffer; }
 
     void GetReadingStrings(_Inout_ CDIMEArray<CStringRange> *pReadingStrings, _Out_ BOOL *pIsWildcardIncluded);
-    void GetCandidateList(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList, BOOL isIncrementalWordSearch, BOOL isWildcardSearch, BOOL loadAllCandidates = FALSE);
-    void LoadFullCandidateList(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList);
-    BOOL AreCandidatesTruncated() { return _candidatesTruncated; }
-    UINT GetTruncatedCandidateMaxCount() const;
+    void GetCandidateList(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList, BOOL isIncrementalWordSearch, BOOL isWildcardSearch);
+    void GetSearchCandidateList(CDIMEArray<CCandidateListItem>* list);
+    void LoadNextCandidateBatch(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList);
+    BOOL AreCandidatesTruncated() { return _candidateCursor.more; }
+    UINT GetCandidateBatchSize() const;
     void GetCandidateStringInConverted(CStringRange &searchString, _In_ CDIMEArray<CCandidateListItem> *pCandidateList);
 
     // Preserved key handler
@@ -252,7 +253,9 @@ private:
     static BOOL _IsValidDictionaryStem(_In_z_ LPCWSTR name);
     static BOOL _ReplaceExtensionWithBin(_Inout_ WCHAR* pwszPath);
     BOOL _TryLoadBinary(_In_ LPCWSTR pwszBinPath, _Out_ CFileMapping** ppFile, _Out_ CTableDictionaryEngine** ppEngine);
-    void _GetPinyinCandidateList(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList, BOOL loadAllCandidates);
+    using CandidateCursor = DimeBinDict::CandidateCursor<wchar_t>;
+    void _ReadCandidates(CDIMEArray<CCandidateListItem>* list, BOOL incremental, BOOL wildcard, CandidateCursor& cursor);
+    void _GetPinyinCandidateList(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList, CandidateCursor& cursor);
     BOOL _IsKeystrokeBufferPureDigits() const;
     void _AppendPinyinDigitFormCandidates(_Inout_ CDIMEArray<CCandidateListItem> *pCandidateList);
 
@@ -345,7 +348,6 @@ private:
     BOOL _hasMakePhraseFromText : 1;
     BOOL _isKeystrokeSort : 1;
     BOOL _isComLessMode : 1;
-    BOOL _candidatesTruncated : 1;
     BOOL _isPinyinInput : 1;
     BOOL _hasPinyinPrefixZ : 1; // 空码 z 进入拼音时的显示前缀, 不在 keystroke 缓冲里
     BOOL _isEnglishInput : 1;
@@ -356,8 +358,7 @@ private:
     BOOL _hotkeyOnlyCommonEnabled : 1; // Ctrl+M toggle commonly/full dict
     BOOL _hotkeyPunctuationEnabled : 1; // Ctrl+. toggle CN/EN punctuation
     BOOL _hotkeyDoubleSingleByteEnabled : 1; // Shift+Space full/half width
-    BOOL _candidateListIncremental : 1;
-    BOOL _candidateListWildcard : 1;
+    CandidateCursor _candidateCursor;
     CCandidateRange _candidateListIndexRange;
     UINT _candidateListPhraseModifier;
     UINT _candidateWndWidth;

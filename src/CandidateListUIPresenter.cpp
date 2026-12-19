@@ -189,7 +189,7 @@ HRESULT CDIME::_HandleCandidateWorker(TfEditCookie ec, _In_ ITfContext *pContext
         {
             if (pTempCandListUIPresenter)
             {
-                hrStartCandidateList = pTempCandListUIPresenter->_StartCandidateList(_tfClientId, pDocumentMgr, pContext, ec, pRange, _pCompositionProcessorEngine->GetCandidateWindowWidth());
+                hrStartCandidateList = pTempCandListUIPresenter->_StartCandidateList(_tfClientId, pDocumentMgr, pContext, pRange, _pCompositionProcessorEngine->GetCandidateWindowWidth());
             } 
 
             pRange->Release();
@@ -203,7 +203,7 @@ HRESULT CDIME::_HandleCandidateWorker(TfEditCookie ec, _In_ ITfContext *pContext
         pTempCandListUIPresenter->_SetTextColor(RGB(0, 0x80, 0), GetSysColor(COLOR_WINDOW));    // Text color is green
         pTempCandListUIPresenter->_SetFillColor((HBRUSH)(COLOR_WINDOW+1));    // Background color is window
         pTempCandListUIPresenter->_SetText(&candidatePhraseList, FALSE);
-        pTempCandListUIPresenter->_PresentCandidateWindow();
+        pTempCandListUIPresenter->_PresentCandidateWindow(ec);
 
         // Add composing character
         hrReturn = _AddCharAndFinalize(ec, pContext, &candidateString, FALSE);
@@ -559,6 +559,7 @@ STDAPI CCandidateListUIPresenter::Show(BOOL showCandidateWindow)
 
 HRESULT CCandidateListUIPresenter::ToShowCandidateWindow()
 {
+    _isShowMode = TRUE;
     _PresentCandidateWindow();
     return S_OK;
 }
@@ -845,30 +846,23 @@ STDAPI CCandidateListUIPresenter::FinalizeExactCompositionString()
 //
 //----------------------------------------------------------------------------
 
-HRESULT CCandidateListUIPresenter::_StartCandidateList(TfClientId tfClientId, _In_ ITfDocumentMgr *pDocumentMgr, _In_ ITfContext *pContextDocument, TfEditCookie ec, _In_ ITfRange *pRangeComposition, UINT wndWidth)
+HRESULT CCandidateListUIPresenter::_StartCandidateList(TfClientId tfClientId, _In_ ITfDocumentMgr *pDocumentMgr, _In_ ITfContext *pContextDocument, _In_opt_ ITfRange *pRangeComposition, UINT wndWidth)
 {
 	pDocumentMgr;tfClientId;
 
     HRESULT hr = E_FAIL;
 
-    if (FAILED(_StartLayout(pContextDocument, ec, pRangeComposition)))
+    _focusLost = false;
+    _hasPositioned = false;
+    if (FAILED(_StartLayout(pContextDocument, pRangeComposition)))
     {
         goto Exit;
     }
 
     BeginUIElement();
 
+    // Position only after the first content update establishes the window size.
     hr = MakeCandidateWindow(pContextDocument, wndWidth);
-    if (FAILED(hr))
-    {
-        goto Exit;
-    }
-
-    RECT rcTextExt;
-    if (SUCCEEDED(_GetTextExt(&rcTextExt)))
-    {
-        _LayoutChangeNotification(&rcTextExt);
-    }
 
 Exit:
     if (SUCCEEDED(hr))
@@ -901,6 +895,8 @@ void CCandidateListUIPresenter::_EndCandidateList()
 {
     DIME_DEBUG_LOG(L"EndCandidateList hasWnd=%d", _pCandidateWnd ? 1 : 0);
 
+    _showWhenPositioned = false;
+    _hasPositioned = false;
     EndUIElement();
     _uiElementId = (DWORD)-1;
 
@@ -923,32 +919,40 @@ void CCandidateListUIPresenter::_EnsureCandidateWindowVisible()
     }
 }
 
-void CCandidateListUIPresenter::_PresentCandidateWindow()
+void CCandidateListUIPresenter::_PresentCandidateWindow(TfEditCookie ec)
 {
-    if (!_pCandidateWnd)
-    {
-        DIME_DEBUG_LOG(L"Present skip noWnd");
-        return;
-    }
-
+    if (!_pCandidateWnd || !_isShowMode || _focusLost || !_pCandidateWnd->_HasEncodingLine()) return;
     if (_hideWindow)
     {
-        DIME_DEBUG_LOG(L"Present hideWindow=1 -> Show(FALSE)");
+        _showWhenPositioned = false;
         _pCandidateWnd->_Show(FALSE);
         return;
     }
 
-    BOOL wasVisible = _pCandidateWnd->_IsWindowVisible();
-
-    _MoveWindowToTextExt();
-    _pCandidateWnd->_RepaintNow();
-
-    if (!wasVisible)
+    // A layout read can re-enter TSF and end this candidate list.
+    AddRef();
+    const bool visible = _pCandidateWnd->_IsWindowVisible() != FALSE;
+    _showWhenPositioned = !visible;
     {
-        DIME_DEBUG_LOG(L"Present -> Show(TRUE) encodingLine=%d",
-            _pCandidateWnd->_HasEncodingLine() ? 1 : 0);
-        _pCandidateWnd->_Show(TRUE);
+        DIME_CANDIDATE_TIMER(L"position");
+        if (ec == TF_INVALID_EDIT_COOKIE)
+        {
+            _RequestLayout(FALSE); // focus and UI callbacks have no edit cookie
+        }
+        else if (FAILED(_RefreshLayout(ec)))
+        {
+            // 先兜底显示再安排一次异步定位校正(裁剪坐标已显示时兜底回调为空操作)。
+            _LayoutUnavailableNotification();
+            _RequestLayout(TRUE);
+        }
     }
+    // A transient layout miss should not blank an already positioned window.
+    if (visible && _pCandidateWnd && !_focusLost && _pCandidateWnd->_IsWindowVisible())
+    {
+        HWND hwnd = _pCandidateWnd->_GetWnd();
+        if (hwnd) RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+    }
+    Release();
 }
 
 void CCandidateListUIPresenter::_SyncInputModeStatus()
@@ -990,12 +994,12 @@ void CCandidateListUIPresenter::_RefreshInputModeStatus()
     _SyncInputModeStatus();
     if (_isShowMode)
     {
-        _pCandidateWnd->_RepaintNow();
+        _pCandidateWnd->_InvalidateHeader();
     }
 }
 
 void CCandidateListUIPresenter::_RefreshCandidateContent(
-    _In_opt_ CStringRange *pKeystrokeCode,
+    TfEditCookie ec, _In_opt_ CStringRange *pKeystrokeCode,
     _In_opt_ CDIMEArray<CCandidateListItem> *pCandidateList)
 {
     if (!_pCandidateWnd)
@@ -1004,12 +1008,6 @@ void CCandidateListUIPresenter::_RefreshCandidateContent(
             pKeystrokeCode ? pKeystrokeCode->GetLength() : 0,
             pCandidateList ? pCandidateList->Count() : 0);
         return;
-    }
-
-    HWND hwnd = _pCandidateWnd->_GetWnd();
-    if (hwnd)
-    {
-        SendMessage(hwnd, WM_SETREDRAW, FALSE, 0);
     }
 
     // 同步临时拼音 / 英文态到候选窗: 标题行 "拼" / "英", 以及拼音前缀 z.
@@ -1030,7 +1028,7 @@ void CCandidateListUIPresenter::_RefreshCandidateContent(
         _pCandidateWnd->_SetPinyinPrefixZ(hasPinyinPrefixZ);
     }
 
-    _ClearList();
+    _pCandidateWnd->_ClearList();
 
     if (pKeystrokeCode && pKeystrokeCode->GetLength() > 0)
     {
@@ -1049,13 +1047,14 @@ void CCandidateListUIPresenter::_RefreshCandidateContent(
     if ((pKeystrokeCode && pKeystrokeCode->GetLength() > 0) ||
         (pCandidateList && pCandidateList->Count() > 0))
     {
-        CDIMEArray<CCandidateListItem> emptyCandidateList;
-        SetPageIndexWithScrollInfo(
-            (pCandidateList && pCandidateList->Count() > 0) ? pCandidateList : &emptyCandidateList);
+        SetPageIndexWithScrollInfo();
     }
 
-    _SyncInputModeStatus();
-    _pCandidateWnd->_UpdateLayout();
+    {
+        DIME_CANDIDATE_TIMER(L"status + layout");
+        _SyncInputModeStatus();
+        _pCandidateWnd->_UpdateLayout();
+    }
 
     BOOL hasContent = (pKeystrokeCode && pKeystrokeCode->GetLength() > 0) ||
         (pCandidateList && pCandidateList->Count() > 0) ||
@@ -1067,17 +1066,19 @@ void CCandidateListUIPresenter::_RefreshCandidateContent(
         hasContent ? 1 : 0,
         _isShowMode ? 1 : 0);
 
-    if (hwnd)
+    if (!_isShowMode)
     {
-        SendMessage(hwnd, WM_SETREDRAW, TRUE, 0);
+        _updatedFlags = TF_CLUIE_COUNT | TF_CLUIE_SELECTION | TF_CLUIE_STRING |
+            TF_CLUIE_PAGEINDEX | TF_CLUIE_CURRENTPAGE;
+        _UpdateUIElement();
     }
-
-    if (hasContent)
+    else if (hasContent)
     {
-        _PresentCandidateWindow();
+        _PresentCandidateWindow(ec);
     }
-    else if (_isShowMode)
+    else
     {
+        _showWhenPositioned = false;
         DIME_DEBUG_LOG(L"Refresh hasContent=0 -> Show(FALSE)");
         _pCandidateWnd->_Show(FALSE);
     }
@@ -1099,6 +1100,7 @@ void CCandidateListUIPresenter::_SetKeystrokeCode(_In_ CStringRange *pKeystrokeC
         _pCandidateWnd->_SetKeystrokeCode(nullptr, 0);
     }
 
+    _pCandidateWnd->_UpdateLayout();
     if (_isShowMode)
     {
         _pCandidateWnd->_InvalidateRect();
@@ -1113,7 +1115,7 @@ void CCandidateListUIPresenter::_SetText(_In_ CDIMEArray<CCandidateListItem> *pC
     }
     AddCandidateToCandidateListUI(pCandidateList, isAddFindKeyCode);
 
-    SetPageIndexWithScrollInfo(pCandidateList);
+    SetPageIndexWithScrollInfo();
     _pCandidateWnd->_UpdateLayout();
 
     if (_isShowMode)
@@ -1137,15 +1139,16 @@ void CCandidateListUIPresenter::AddCandidateToCandidateListUI(_In_ CDIMEArray<CC
     {
         return;
     }
+    DIME_CANDIDATE_TIMER(L"copy");
     for (UINT index = 0; index < pCandidateList->Count(); index++)
     {
         _pCandidateWnd->_AddString(pCandidateList->GetAt(index), isAddFindKeyCode);
     }
 }
 
-void CCandidateListUIPresenter::SetPageIndexWithScrollInfo(_In_ CDIMEArray<CCandidateListItem> *pCandidateList)
+void CCandidateListUIPresenter::SetPageIndexWithScrollInfo()
 {
-    if (!_pCandidateWnd || !pCandidateList)
+    if (!_pCandidateWnd)
     {
         return;
     }
@@ -1156,22 +1159,10 @@ void CCandidateListUIPresenter::SetPageIndexWithScrollInfo(_In_ CDIMEArray<CCand
         return;
     }
     UINT candCntInPage = static_cast<UINT>(_pIndexRange->Count());
-    UINT count = pCandidateList->Count();
-    UINT bufferSize = (count == 0) ? 1 : (count + candCntInPage - 1) / candCntInPage;
-    UINT* puPageIndex = new (std::nothrow) UINT[ bufferSize ];
-    if (puPageIndex != nullptr)
-    {
-        for (UINT i = 0; i < bufferSize; i++)
-        {
-            puPageIndex[i] = i * candCntInPage;
-        }
-
-        _pCandidateWnd->_SetPageIndex(puPageIndex, bufferSize);
-        delete [] puPageIndex;
-    }
-    _pCandidateWnd->_SetScrollInfo(count, candCntInPage);  // nMax:range of max, nPage:number of items in page
-
+    _pCandidateWnd->_ResetPageIndex(candCntInPage);
+    _pCandidateWnd->_SetScrollInfo(_pCandidateWnd->_GetCount(), candCntInPage);
 }
+
 //+---------------------------------------------------------------------------
 //
 // _ClearList
@@ -1312,7 +1303,9 @@ BOOL CCandidateListUIPresenter::_NeedsExpandBeforePageDown(_In_ int pageOffset) 
         return FALSE;
     }
 
-    return (currentPage + pageOffset >= static_cast<int>(WUBI_INITIAL_CANDIDATE_PAGES));
+    UINT pages = 0;
+    _pCandidateWnd->_GetPageIndex(nullptr, 0, &pages);
+    return static_cast<UINT>(currentPage + pageOffset) >= pages;
 }
 
 BOOL CCandidateListUIPresenter::_ExpandCandidateListIfNeeded()
@@ -1328,23 +1321,22 @@ BOOL CCandidateListUIPresenter::_ExpandCandidateListIfNeeded()
         return TRUE;
     }
 
-    UINT selection = _pCandidateWnd->_GetSelection();
     CDIMEArray<CCandidateListItem> candidateList;
-    pEngine->LoadFullCandidateList(&candidateList);
+    pEngine->LoadNextCandidateBatch(&candidateList);
 
     if (candidateList.Count() == 0)
     {
         return FALSE;
     }
 
-    _RefreshCandidateContent(pEngine->GetKeystrokeBuffer(), &candidateList);
-
-    if (selection < candidateList.Count())
+    // The page size and header are unchanged. Let _MovePage invalidate the list.
+    AddCandidateToCandidateListUI(&candidateList, TRUE);
+    SetPageIndexWithScrollInfo();
+    if (!_isShowMode)
     {
-        // 只恢复下标. 带校验的重载会重排页表, 候选数够多时又多出一个空页.
-        _pCandidateWnd->_SetSelection(static_cast<int>(selection));
+        _updatedFlags = TF_CLUIE_COUNT | TF_CLUIE_STRING | TF_CLUIE_PAGEINDEX;
+        _UpdateUIElement();
     }
-
     return TRUE;
 }
 
@@ -1367,7 +1359,7 @@ BOOL CCandidateListUIPresenter::_MovePage(_In_ int offSet)
     {
         if (_isShowMode)
         {
-            _pCandidateWnd->_InvalidateRect();
+            _pCandidateWnd->_InvalidateList();
         }
         else
         {
@@ -1381,44 +1373,72 @@ BOOL CCandidateListUIPresenter::_MovePage(_In_ int offSet)
 
 //+---------------------------------------------------------------------------
 //
-// _MoveWindowToTextExt
-//
-//----------------------------------------------------------------------------
-
-void CCandidateListUIPresenter::_MoveWindowToTextExt()
-{
-    RECT rc = {0, 0, 0, 0};
-
-    if (FAILED(_GetTextExt(&rc)))
-    {
-        return;
-    }
-
-    _LayoutChangeNotification(&rc);
-}
-//+---------------------------------------------------------------------------
-//
 // _LayoutChangeNotification
 //
 //----------------------------------------------------------------------------
 
 VOID CCandidateListUIPresenter::_LayoutChangeNotification(_In_ RECT *lpRect)
 {
-    if (!_pCandidateWnd || !lpRect)
+    if (!_pCandidateWnd || !lpRect || !_isShowMode || _focusLost || _hideWindow ||
+        !_pCandidateWnd->_HasEncodingLine()) return;
+
+    RECT client = {};
+    POINT target = {};
+    if (!_pCandidateWnd->_GetClientRect(&client) || IsRectEmpty(&client) ||
+        FAILED(_pCandidateWnd->_GetWindowExtent(lpRect, &client, &target))) return;
+    DIME_DEBUG_LOG(L"anchor=(%ld,%ld,%ld,%ld) candidate=(%ld,%ld) pending=%d",
+        lpRect->left, lpRect->top, lpRect->right, lpRect->bottom,
+        target.x, target.y, _showWhenPositioned);
+    _pCandidateWnd->_Move(target.x, target.y, !_showWhenPositioned);
+    _hasPositioned = true;
+    if (!_showWhenPositioned || !_pCandidateWnd || _focusLost) return;
+    _showWhenPositioned = false;
+    HWND hwnd = _pCandidateWnd->_GetWnd();
+    if (hwnd) InvalidateRect(hwnd, nullptr, FALSE);
+    _pCandidateWnd->_Show(TRUE);
+    if (hwnd) UpdateWindow(hwnd);
+}
+
+VOID CCandidateListUIPresenter::_LayoutUnavailableNotification()
+{
+    if (!_showWhenPositioned || !_pCandidateWnd || !_isShowMode || _focusLost || _hideWindow ||
+        !_pCandidateWnd->_HasEncodingLine() || !_HasLayoutFocus()) return;
+
+    // 兜底显示原则: 位置有偏差仍可继续选词, 完全不显示会直接中断输入。
+    // 已有历史定位时沿用原位置; 首次定位失败则贴近当前焦点/前台窗口底部(或鼠标位置)并钳制进工作区。
+    RECT client = {};
+    if (!_pCandidateWnd->_GetClientRect(&client) || IsRectEmpty(&client)) return;
+
+    if (!_hasPositioned)
     {
-        return;
-    }
-    if (lpRect->right <= lpRect->left && lpRect->bottom <= lpRect->top)
-    {
-        return;
+        RECT anchor = {};
+        HWND hostWnd = GetFocus();
+        if (!hostWnd) hostWnd = GetForegroundWindow();
+        if (hostWnd && GetWindowRect(hostWnd, &anchor) && !IsRectEmpty(&anchor))
+        {
+            const LONG height = anchor.bottom - anchor.top;
+            anchor.top = anchor.bottom - min(height, 40L);
+            anchor.right = anchor.left + 1;
+        }
+        else
+        {
+            POINT pt = {};
+            GetCursorPos(&pt);
+            anchor = {pt.x, pt.y, pt.x + 1, pt.y + 1};
+        }
+        POINT target = {};
+        if (SUCCEEDED(_pCandidateWnd->_GetWindowExtent(&anchor, &client, &target)))
+        {
+            _pCandidateWnd->_Move(target.x, target.y, FALSE);
+        }
     }
 
-    RECT rectCandidate = {0, 0, 0, 0};
-    POINT ptCandidate = {0, 0};
-
-    _pCandidateWnd->_GetClientRect(&rectCandidate);
-    _pCandidateWnd->_GetWindowExtent(lpRect, &rectCandidate, &ptCandidate);
-    _pCandidateWnd->_Move(ptCandidate.x, ptCandidate.y, FALSE);
+    DIME_DEBUG_LOG(L"LayoutUnavailable -> fallback show hasPositioned=%d", _hasPositioned ? 1 : 0);
+    _showWhenPositioned = false;
+    HWND hwnd = _pCandidateWnd->_GetWnd();
+    if (hwnd) InvalidateRect(hwnd, nullptr, FALSE);
+    _pCandidateWnd->_Show(TRUE);
+    if (hwnd) UpdateWindow(hwnd);
 }
 
 //+---------------------------------------------------------------------------
@@ -1557,6 +1577,7 @@ HRESULT CCandidateListUIPresenter::_UpdateUIElement()
 
 HRESULT CCandidateListUIPresenter::OnSetThreadFocus()
 {
+    _focusLost = false;
     if (!_isShowMode || !_pTextService || !_pTextService->IsCandidateListActive())
     {
         return S_OK;
@@ -1584,7 +1605,7 @@ HRESULT CCandidateListUIPresenter::OnSetThreadFocus()
         keystroke.Set(pEngine->GetKeystrokeBuffer()->Get(), keyLen);
     }
 
-    _RefreshCandidateContent(
+    _RefreshCandidateContent(TF_INVALID_EDIT_COOKIE,
         &keystroke,
         candidateList.Count() > 0 ? &candidateList : nullptr);
 
@@ -1599,6 +1620,9 @@ HRESULT CCandidateListUIPresenter::OnSetThreadFocus()
 
 HRESULT CCandidateListUIPresenter::OnKillThreadFocus()
 {
+    _focusLost = true;
+    _showWhenPositioned = false;
+    _InvalidateLayoutRequests();
     BOOL active = (_pTextService && _pTextService->IsCandidateListActive());
     DIME_DEBUG_LOG(L"OnKillThreadFocus isShowMode=%d active=%d", _isShowMode ? 1 : 0, active ? 1 : 0);
     if (_pCandidateWnd)

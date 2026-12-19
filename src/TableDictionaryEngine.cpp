@@ -168,11 +168,11 @@ VOID CTableDictionaryEngine::CollectWord(_In_ CStringRange *pKeyCode, _Inout_ CD
 //
 //----------------------------------------------------------------------------
 
-VOID CTableDictionaryEngine::CollectWordForWildcard(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList, UINT maxCount, _Out_opt_ BOOL *pHasMore)
+VOID CTableDictionaryEngine::CollectWordForWildcard(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList, UINT maxCount, _Out_opt_ BOOL *pHasMore, DimeBinDict::CandidateCursor<wchar_t>* cursor)
 {
     if (_pBinary)
     {
-        _pBinary->CollectWordForWildcard(pKeyCode, pItemList, maxCount, pHasMore);
+        _pBinary->CollectWordForWildcard(pKeyCode, pItemList, maxCount, pHasMore, cursor);
         return;
     }
 
@@ -209,11 +209,11 @@ VOID CTableDictionaryEngine::CollectWordForWildcard(_In_ CStringRange *pKeyCode,
 //
 //----------------------------------------------------------------------------
 
-VOID CTableDictionaryEngine::CollectWordByPrefix(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList, UINT maxCount, _Out_opt_ BOOL *pHasMore)
+VOID CTableDictionaryEngine::CollectWordByPrefix(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList, UINT maxCount, _Out_opt_ BOOL *pHasMore, DimeBinDict::CandidateCursor<wchar_t>* cursor)
 {
     if (_pBinary)
     {
-        _pBinary->CollectWordByPrefix(pKeyCode, pItemList, maxCount, pHasMore);
+        _pBinary->CollectWordByPrefix(pKeyCode, pItemList, maxCount, pHasMore, cursor);
         return;
     }
 

@@ -8,6 +8,7 @@
 #include "TfTextLayoutSink.h"
 #include "DIME.h"
 #include "GetTextExtentEditSession.h"
+#include "DebugLog.h"
 
 CTfTextLayoutSink::CTfTextLayoutSink(_In_ CDIME *pTextService)
 {
@@ -16,7 +17,6 @@ CTfTextLayoutSink::CTfTextLayoutSink(_In_ CDIME *pTextService)
 
     _pRangeComposition = nullptr;
     _pContextDocument = nullptr;
-    _tfEditCookie = TF_INVALID_EDIT_COOKIE;
 
     _dwCookieTextLayoutSink = TF_INVALID_COOKIE;
 
@@ -86,7 +86,7 @@ STDAPI_(ULONG) CTfTextLayoutSink::Release()
 
 STDAPI CTfTextLayoutSink::OnLayoutChange(_In_ ITfContext *pContext, TfLayoutCode lcode, _In_ ITfContextView *pContextView)
 {
-    // we're interested in only document context.
+    (void)pContextView;
     if (pContext != _pContextDocument)
     {
         return S_OK;
@@ -94,18 +94,10 @@ STDAPI CTfTextLayoutSink::OnLayoutChange(_In_ ITfContext *pContext, TfLayoutCode
 
     switch (lcode)
     {
+    case TF_LC_CREATE:
     case TF_LC_CHANGE:
-        {
-            CGetTextExtentEditSession* pEditSession = nullptr;
-            pEditSession = new (std::nothrow) CGetTextExtentEditSession(_pTextService, pContext, pContextView, _pRangeComposition, this);
-            if (nullptr != (pEditSession))
-            {
-                HRESULT hr = S_OK;
-                pContext->RequestEditSession(_pTextService->_GetClientId(), pEditSession, TF_ES_SYNC | TF_ES_READ, &hr);
-
-                pEditSession->Release();
-            }
-        }
+        // Retrieve the active view inside the read lock, never retain the event's view.
+        _RequestLayout(FALSE);
         break;
 
     case TF_LC_DESTROY:
@@ -116,8 +108,9 @@ STDAPI CTfTextLayoutSink::OnLayoutChange(_In_ ITfContext *pContext, TfLayoutCode
     return S_OK;
 }
 
-HRESULT CTfTextLayoutSink::_StartLayout(_In_ ITfContext *pContextDocument, TfEditCookie ec, _In_ ITfRange *pRangeComposition)
+HRESULT CTfTextLayoutSink::_StartLayout(_In_ ITfContext *pContextDocument, _In_opt_ ITfRange *pRangeComposition)
 {
+    if (!pContextDocument) return E_INVALIDARG;
     if (_pContextDocument)
     {
         _EndLayout();
@@ -127,15 +120,21 @@ HRESULT CTfTextLayoutSink::_StartLayout(_In_ ITfContext *pContextDocument, TfEdi
     _pContextDocument->AddRef();
 
     _pRangeComposition = pRangeComposition;
-    _pRangeComposition->AddRef();
+    if (_pRangeComposition) _pRangeComposition->AddRef();
 
-    _tfEditCookie = ec;
-
-    return _AdviseTextLayoutSink();
+    // 宿主不支持布局监听时降级运行: 仍保留按键时主动读坐标及兜底显示能力, 不阻断候选窗创建。
+    const HRESULT hr = _AdviseTextLayoutSink();
+    if (FAILED(hr))
+    {
+        _dwCookieTextLayoutSink = TF_INVALID_COOKIE;
+        DIME_WARNING_LOG(L"AdviseTextLayoutSink failed hr=0x%08X, continuing without sink", hr);
+    }
+    return S_OK;
 }
 
 VOID CTfTextLayoutSink::_EndLayout()
 {
+    _InvalidateLayoutRequests();
     if (_pRangeComposition)
     {
         _pRangeComposition->Release();
@@ -178,9 +177,9 @@ HRESULT CTfTextLayoutSink::_UnadviseTextLayoutSink()
     HRESULT hr = S_OK;
     ITfSource* pSource = nullptr;
 
-    if (nullptr == _pContextDocument)
+    if (nullptr == _pContextDocument || _dwCookieTextLayoutSink == TF_INVALID_COOKIE)
     {
-        return E_FAIL;
+        return S_OK;
     }
 
     hr = _pContextDocument->QueryInterface(IID_ITfSource, (void **)&pSource);
@@ -190,6 +189,7 @@ HRESULT CTfTextLayoutSink::_UnadviseTextLayoutSink()
     }
 
     hr = pSource->UnadviseSink(_dwCookieTextLayoutSink);
+    _dwCookieTextLayoutSink = TF_INVALID_COOKIE;
     if (FAILED(hr))
     {
         pSource->Release();
@@ -201,63 +201,200 @@ HRESULT CTfTextLayoutSink::_UnadviseTextLayoutSink()
     return hr;
 }
 
-static BOOL IsTextExtValid(_In_ const RECT *prc)
+void CTfTextLayoutSink::_InvalidateLayoutRequests()
 {
-    return (prc->right > prc->left) || (prc->bottom > prc->top);
+    ++_layoutGeneration;
+    _retryPending = false;
 }
 
-HRESULT CTfTextLayoutSink::GetTextExtWithFallback(
-    TfEditCookie ec,
-    _In_ ITfContext *pContext,
-    _In_ ITfContextView *pContextView,
-    _In_opt_ ITfRange *pRangeComposition,
-    _Out_ RECT *lpRect)
+void CTfTextLayoutSink::_FinishLayoutRequest(ULONG generation)
 {
-    BOOL isClipped = TRUE;
+    if (generation == _layoutGeneration) _retryPending = false;
+}
 
-    *lpRect = {0, 0, 0, 0};
+static bool HasLayoutFocus(ITfThreadMgr* threadMgr, ITfContext* context)
+{
+    if (!threadMgr || !context) return false;
+    BOOL focused = FALSE;
+    if (SUCCEEDED(threadMgr->IsThreadFocus(&focused)) && !focused) return false;
+    ITfDocumentMgr* doc = nullptr;
+    if (threadMgr->GetFocus(&doc) != S_OK || !doc) return false;
+    ITfContext* top = nullptr;
+    doc->GetTop(&top);
+    doc->Release();
+    const bool current = top == context;
+    if (top) top->Release();
+    return current;
+}
 
-    if (pRangeComposition)
+bool CTfTextLayoutSink::_HasLayoutFocus() const
+{
+    return _pTextService && HasLayoutFocus(_pTextService->_GetThreadMgr(), _pContextDocument);
+}
+
+void CTfTextLayoutSink::_RequestLayout(BOOL async)
+{
+    if (!_pContextDocument || _readingLayout)
     {
-        if (SUCCEEDED(pContextView->GetTextExt(ec, pRangeComposition, lpRect, &isClipped)) &&
-            IsTextExtValid(lpRect))
+        if (async && _HasLayoutFocus()) _LayoutUnavailableNotification();
+        return;
+    }
+    if (async && _retryPending) return;
+    const ULONG generation = _layoutGeneration;
+    auto session = new (std::nothrow) CGetTextExtentEditSession(
+        _pTextService, _pContextDocument, this, generation, async);
+    if (!session)
+    {
+        if (async && _HasLayoutFocus()) _LayoutUnavailableNotification();
+        return;
+    }
+    if (async) _retryPending = true;
+    HRESULT result = E_FAIL;
+    const DWORD flags = TF_ES_READ | (async ? TF_ES_ASYNC : TF_ES_SYNC);
+    const HRESULT request = _pContextDocument->RequestEditSession(
+        _pTextService->_GetClientId(), session, flags, &result);
+    DIME_DEBUG_LOG(L"layout async=%d request=0x%08X result=0x%08X", async, request, result);
+    session->Release();
+    if (generation != _layoutGeneration) return;
+    // 请求本身或会话建立失败时, 只要仍持有焦点就立即兜底显示; 同步失败再追加一次异步校正。
+    if (FAILED(request) || FAILED(result))
+    {
+        if (_HasLayoutFocus()) _LayoutUnavailableNotification();
+        if (!async) _RequestLayout(TRUE);
+    }
+}
+
+HRESULT CTfTextLayoutSink::_RunLayoutSession(ITfContext* context, TfEditCookie ec, ULONG generation, BOOL async)
+{
+    if (generation != _layoutGeneration || context != _pContextDocument)
+    {
+        DIME_DEBUG_LOG(L"layout ignored stale request");
+        return S_FALSE;
+    }
+    const HRESULT hr = _RefreshLayout(ec);
+    // _RefreshLayout 在焦点/上下文失效时返回 S_FALSE, 仅在仍持有焦点但读不到坐标时返回 FAILED。
+    if (async && FAILED(hr) && generation == _layoutGeneration && context == _pContextDocument)
+    {
+        _LayoutUnavailableNotification();
+    }
+    return hr;
+}
+
+static bool ReadCaret(ITfContextView* view, RECT* rect)
+{
+    HWND host = nullptr;
+    GUITHREADINFO info = {};
+    info.cbSize = sizeof(info);
+    if (FAILED(view->GetWnd(&host)) || !host || !GetGUIThreadInfo(0, &info) ||
+        !info.hwndFocus || !info.hwndCaret ||
+        GetWindowThreadProcessId(info.hwndFocus, nullptr) != GetCurrentThreadId() ||
+        (host != info.hwndFocus && !IsChild(host, info.hwndFocus)) ||
+        (info.hwndCaret != info.hwndFocus && !IsChild(info.hwndFocus, info.hwndCaret)))
+        return false;
+    POINT origin = {};
+    if (!ClientToScreen(info.hwndCaret, &origin)) return false;
+    *rect = info.rcCaret;
+    OffsetRect(rect, origin.x, origin.y);
+    return true;
+}
+
+static HRESULT ReadTextPosition(TfEditCookie ec, ITfContext* context, ITfContextView* view,
+                                ITfRange* composition, RECT* rect, bool* usedClipped)
+{
+    *usedClipped = false;
+    RECT bounds = {};
+    const bool bounded = view->GetScreenExt(&bounds) == S_OK && !IsRectEmpty(&bounds);
+    auto valid = [&](const RECT& r) {
+        // A caret may be zero pixels wide. Negative monitor coordinates are legal.
+        return r.right >= r.left && r.bottom > r.top &&
+            (!bounded || (r.right >= bounds.left && r.left <= bounds.right &&
+                          r.bottom > bounds.top && r.top < bounds.bottom));
+    };
+    RECT clippedFallback = {};
+    bool hasClipped = false;
+    auto read = [&](ITfRange* range) {
+        BOOL clipped = FALSE;
+        *rect = {};
+        if (!range) return false;
+        const HRESULT hr = view->GetTextExt(ec, range, rect, &clipped);
+        if (hr == S_OK && valid(*rect))
         {
+            if (!clipped) return true;
+            // Prefer the live selection over the composition range when both are clipped.
+            clippedFallback = *rect;
+            hasClipped = true;
+        }
+        DIME_DEBUG_LOG(L"GetTextExt rejected hr=0x%08X clipped=%d rect=(%ld,%ld,%ld,%ld)",
+            hr, clipped, rect->left, rect->top, rect->right, rect->bottom);
+        return false;
+    };
+    if (read(composition))
+    {
+        DIME_DEBUG_LOG(L"position source=composition");
+        return S_OK;
+    }
+
+    TF_SELECTION selection = {};
+    ULONG fetched = 0;
+    if (context->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection, &fetched) == S_OK &&
+        fetched == 1 && selection.range)
+    {
+        const bool found = read(selection.range);
+        selection.range->Release();
+        if (found)
+        {
+            DIME_DEBUG_LOG(L"position source=selection");
             return S_OK;
         }
     }
-
-    TF_SELECTION sel = {0};
-    ULONG fetched = 0;
-    if (FAILED(pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) || fetched != 1)
+    if (ReadCaret(view, rect) && valid(*rect))
     {
-        return E_FAIL;
+        DIME_DEBUG_LOG(L"position source=system caret");
+        return S_OK;
     }
-
-    HRESULT hr = pContextView->GetTextExt(ec, sel.range, lpRect, &isClipped);
-    sel.range->Release();
-
-    if (FAILED(hr) || !IsTextExtValid(lpRect))
+    if (hasClipped)
     {
-        return E_FAIL;
+        *rect = clippedFallback;
+        *usedClipped = true;
+        DIME_DEBUG_LOG(L"position source=clipped fallback");
+        return S_OK;
     }
-
-    return S_OK;
+    DIME_DEBUG_LOG(L"position unavailable in active view");
+    return E_FAIL;
 }
 
-HRESULT CTfTextLayoutSink::_GetTextExt(_Out_ RECT *lpRect)
+HRESULT CTfTextLayoutSink::_RefreshLayout(TfEditCookie ec)
 {
-    HRESULT hr = S_OK;
-    ITfContextView* pContextView = nullptr;
-
-    hr = _pContextDocument->GetActiveView(&pContextView);
-    if (FAILED(hr))
+    if (!_pContextDocument || _readingLayout) return S_FALSE;
+    _readingLayout = true;
+    const ULONG generation = _layoutGeneration;
+    ITfContext* context = _pContextDocument;
+    context->AddRef();
+    ITfRange* range = _pRangeComposition;
+    if (range) range->AddRef();
+    ITfContextView* view = nullptr;
+    RECT rect = {};
+    bool usedClipped = false;
+    HRESULT hr = context->GetActiveView(&view);
+    if (SUCCEEDED(hr))
+        hr = view ? ReadTextPosition(ec, context, view, range, &rect, &usedClipped) : E_FAIL;
+    if (view) view->Release();
+    if (range) range->Release();
+    const bool stillCurrent = generation == _layoutGeneration &&
+        context == _pContextDocument &&
+        HasLayoutFocus(_pTextService->_GetThreadMgr(), context);
+    if (!stillCurrent)
     {
-        return hr;
+        // 焦点或上下文已切走: 无论坐标是否读到都直接忽略, 返回 S_FALSE 避免触发兜底弹出旧候选窗。
+        DIME_DEBUG_LOG(L"layout ignored after focus or context change");
+        hr = S_FALSE;
     }
-
-    hr = GetTextExtWithFallback(_tfEditCookie, _pContextDocument, pContextView, _pRangeComposition, lpRect);
-
-    pContextView->Release();
-
+    else if (hr == S_OK)
+    {
+        _LayoutChangeNotification(&rect);
+        if (usedClipped) hr = E_PENDING; // Schedule one async re-check after clipped fallback.
+    }
+    context->Release();
+    _readingLayout = false;
     return hr;
 }

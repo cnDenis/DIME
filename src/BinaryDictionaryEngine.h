@@ -12,6 +12,7 @@
 #pragma once
 
 #include "BaseDictionaryEngine.h"
+#include "CandidateCursor.h"
 #include "BinaryDictFormat.h"
 
 #include <map>
@@ -35,8 +36,8 @@ public:
     virtual VOID CollectWord(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CStringRange> *pWordStrings);
     virtual VOID CollectWord(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList);
 
-    VOID CollectWordByPrefix(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList, UINT maxCount = 0, _Out_opt_ BOOL *pHasMore = nullptr);
-    VOID CollectWordForWildcard(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList, UINT maxCount = 0, _Out_opt_ BOOL *pHasMore = nullptr);
+    VOID CollectWordByPrefix(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList, UINT maxCount = 0, _Out_opt_ BOOL *pHasMore = nullptr, DimeBinDict::CandidateCursor<wchar_t>* cursor = nullptr);
+    VOID CollectWordForWildcard(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList, UINT maxCount = 0, _Out_opt_ BOOL *pHasMore = nullptr, DimeBinDict::CandidateCursor<wchar_t>* cursor = nullptr);
     VOID CollectWordFromConvertedStringForWildcard(_In_ CStringRange *pString, _Inout_ CDIMEArray<CCandidateListItem> *pItemList);
     BOOL FindCodeByWord(_In_ const CStringRange *pWord, _Inout_ CStringRange *pCode);
 
@@ -67,18 +68,12 @@ private:
 
     int _CompareCode(const DimeBinDict::CodeEntry& ce, const std::wstring& key) const;
     bool _StartsWith(const DimeBinDict::CodeEntry& ce, const std::wstring& prefix) const;
-    bool _MatchesWildcard(const DimeBinDict::CodeEntry& ce, const std::wstring& pattern) const;
     bool _ReverseWordEqual(const DimeBinDict::ReverseEntry& re, _In_ const CStringRange *pWord) const;
 
-    // True when a word should be shown under the current _onlyCommon setting.
-    // Phrases (wordLen > 1) are always kept; single chars need a GB2312 level.
-    bool _IsWordKept(const DimeBinDict::WordRef& wr) const;
-    static bool _IsWildcardChar(WCHAR wch);
     std::wstring _ToUpperKey(_In_ const CStringRange *pKey) const;
 
     void _AppendCodeWords(_In_ const DimeBinDict::CodeEntry& ce,
-                          _Inout_ CDIMEArray<CCandidateListItem> *pItemList,
-                          UINT maxCount, _Inout_ UINT &collected, _Out_opt_ BOOL *pHasMore) const;
+                          _Inout_ CDIMEArray<CCandidateListItem> *pItemList) const;
 
     const DimeBinDict::Header* _pHdr;
     const DimeBinDict::CodeEntry* _pCodeEntries;

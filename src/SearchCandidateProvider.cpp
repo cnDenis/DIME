@@ -169,7 +169,7 @@ STDMETHODIMP CSearchCandidateProvider::GetSearchCandidates(BSTR bstrQuery, BSTR 
     }
 
     CDIMEArray<CCandidateListItem> candidateList;
-    pCompositionProcessorEngine->GetCandidateList(&candidateList, TRUE, FALSE);
+    pCompositionProcessorEngine->GetSearchCandidateList(&candidateList);
 
     int cCand = min(candidateList.Count(), FAKECANDIDATENUMBER);
     if (0 < cCand)

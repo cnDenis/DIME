@@ -243,25 +243,6 @@ bool CBinaryDictionaryEngine::_StartsWith(const DimeBinDict::CodeEntry& ce, cons
     return true;
 }
 
-bool CBinaryDictionaryEngine::_MatchesWildcard(const DimeBinDict::CodeEntry& ce, const std::wstring& pattern) const
-{
-    // Mirrors CDictionaryIndex::_MatchesWildcardPattern: fixed length, wildcard
-    // positions (Z / ?) match any character.
-    if (ce.codeLen != pattern.size())
-    {
-        return false;
-    }
-    const WCHAR* a = _CodeStr(ce);
-    for (size_t i = 0; i < pattern.size(); i++)
-    {
-        if (!_IsWildcardChar(pattern[i]) && a[i] != pattern[i])
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
 bool CBinaryDictionaryEngine::_ReverseWordEqual(const DimeBinDict::ReverseEntry& re, _In_ const CStringRange *pWord) const
 {
     if (re.wordLen != pWord->GetLength())
@@ -280,27 +261,6 @@ bool CBinaryDictionaryEngine::_ReverseWordEqual(const DimeBinDict::ReverseEntry&
     return true;
 }
 
-// Wildcard char set matches CDictionaryIndex::LookupWildcard (uppercase '?' or 'Z').
-bool CBinaryDictionaryEngine::_IsWildcardChar(WCHAR wch)
-{
-    WCHAR upper = static_cast<WCHAR>(towupper(wch));
-    return upper == L'?' || upper == towupper(WUBI_WILDCARD_CHAR);
-}
-
-bool CBinaryDictionaryEngine::_IsWordKept(const DimeBinDict::WordRef& wr) const
-{
-    if (!_onlyCommon)
-    {
-        return true;
-    }
-    if (wr.wordLen > 1)
-    {
-        return true;            // 词组照常显示
-    }
-    int level = wr.reserved & DimeBinDict::kWordLevelMask;
-    return level >= 1;          // 单字需属于 GB2312
-}
-
 std::wstring CBinaryDictionaryEngine::_ToUpperKey(_In_ const CStringRange *pKey) const
 {
     std::wstring key(pKey->Get(), pKey->Get() + pKey->GetLength());
@@ -312,30 +272,20 @@ std::wstring CBinaryDictionaryEngine::_ToUpperKey(_In_ const CStringRange *pKey)
 }
 
 void CBinaryDictionaryEngine::_AppendCodeWords(_In_ const DimeBinDict::CodeEntry& ce,
-                                               _Inout_ CDIMEArray<CCandidateListItem> *pItemList,
-                                               UINT maxCount, _Inout_ UINT &collected, _Out_opt_ BOOL *pHasMore) const
+                                               _Inout_ CDIMEArray<CCandidateListItem> *pItemList) const
 {
     for (UINT i = 0; i < ce.wordCount; i++)
     {
         const DimeBinDict::WordRef& wr = _pWordRefs[ce.firstWordRef + i];
-        if (_onlyCommon && !_IsWordKept(wr))
+        if (_onlyCommon && !DimeBinDict::PassesCommonFilter(wr))
         {
             continue;
-        }
-        if (maxCount > 0 && collected >= maxCount)
-        {
-            if (pHasMore)
-            {
-                *pHasMore = TRUE;
-            }
-            return;
         }
         CCandidateListItem* pLI = pItemList->Append();
         if (pLI)
         {
             pLI->_ItemString.Set(_WordStr(wr), wr.wordLen);
             pLI->_FindKeyCode.Set(_CodeStr(ce), ce.codeLen);
-            collected++;
         }
     }
 }
@@ -360,8 +310,7 @@ VOID CBinaryDictionaryEngine::CollectWord(_In_ CStringRange *pKeyCode, _Inout_ C
         [this](const DimeBinDict::CodeEntry& ce, const std::wstring& k) { return _CompareCode(ce, k) < 0; });
     if (it != last && _CompareCode(*it, key) == 0)
     {
-        UINT collected = 0;
-        _AppendCodeWords(*it, pItemList, 0, collected, nullptr);
+        _AppendCodeWords(*it, pItemList);
     }
 
     // 常用字模式下空码: 回退检索全码表.
@@ -411,120 +360,43 @@ VOID CBinaryDictionaryEngine::CollectWord(_In_ CStringRange *pKeyCode, _Inout_ C
 //
 //----------------------------------------------------------------------------
 
-VOID CBinaryDictionaryEngine::CollectWordByPrefix(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList, UINT maxCount, _Out_opt_ BOOL *pHasMore)
+VOID CBinaryDictionaryEngine::CollectWordByPrefix(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList,
+    UINT maxCount, _Out_opt_ BOOL *pHasMore, DimeBinDict::CandidateCursor<wchar_t>* cursor)
 {
-    if (pHasMore)
-    {
-        *pHasMore = FALSE;
-    }
-    if (!_isBuilt || !pItemList || !pKeyCode || pKeyCode->GetLength() == 0)
-    {
-        return;
-    }
+    if (pHasMore) *pHasMore = FALSE;
+    if (!_isBuilt || !pItemList || !pKeyCode || !pKeyCode->GetLength()) return;
 
-    std::wstring prefix = _ToUpperKey(pKeyCode);
-    auto first = _pCodeEntries;
-    auto last = _pCodeEntries + _pHdr->codeCount;
-    auto it = std::lower_bound(first, last, prefix,
-        [this](const DimeBinDict::CodeEntry& ce, const std::wstring& k) { return _CompareCode(ce, k) < 0; });
-
-    UINT collected = 0;
-    for (; it != last; ++it)
-    {
-        if (!_StartsWith(*it, prefix))
+    DimeBinDict::CandidateCursor<wchar_t> local;
+    bool more = (cursor ? cursor : &local)->Read(_pCodeEntries, _pHdr->codeCount, _pWordRefs,
+        _pPool, _ToUpperKey(pKeyCode), DIME_CMD_PREFIX, _onlyCommon != FALSE,
+        _emptyCodeSearchFull != FALSE, maxCount,
+        [&](const DimeBinDict::CodeEntry& entry, const DimeBinDict::WordRef& ref)
         {
-            break;
-        }
-        if (_onlyCommon && !(it->reserved & DimeBinDict::kCodeHasCommonBit))
-        {
-            continue;
-        }
-        _AppendCodeWords(*it, pItemList, maxCount, collected, pHasMore);
-        if (pHasMore && *pHasMore)
-        {
-            return;
-        }
-    }
-
-    // 常用字模式下空码: 回退检索全码表.
-    if (pItemList->Count() == 0 && _onlyCommon && _emptyCodeSearchFull)
-    {
-        _onlyCommon = FALSE;
-        CollectWordByPrefix(pKeyCode, pItemList, maxCount, pHasMore);
-        _onlyCommon = TRUE;
-    }
+            if (auto item = pItemList->Append())
+            {
+                item->_ItemString.Set(_WordStr(ref), ref.wordLen);
+                item->_FindKeyCode.Set(_CodeStr(entry), entry.codeLen);
+            }
+        });
+    if (pHasMore) *pHasMore = more;
 }
 
-//+---------------------------------------------------------------------------
-//
-// CollectWordForWildcard
-//
-//----------------------------------------------------------------------------
-
-VOID CBinaryDictionaryEngine::CollectWordForWildcard(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList, UINT maxCount, _Out_opt_ BOOL *pHasMore)
+VOID CBinaryDictionaryEngine::CollectWordForWildcard(_In_ CStringRange *pKeyCode, _Inout_ CDIMEArray<CCandidateListItem> *pItemList,
+    UINT maxCount, _Out_opt_ BOOL *pHasMore, DimeBinDict::CandidateCursor<wchar_t>* cursor)
 {
-    if (pHasMore)
-    {
-        *pHasMore = FALSE;
-    }
-    if (!_isBuilt || !pItemList || !pKeyCode || pKeyCode->GetLength() == 0)
-    {
-        return;
-    }
+    if (pHasMore) *pHasMore = FALSE;
+    if (!_isBuilt || !pItemList || !pKeyCode || !pKeyCode->GetLength()) return;
 
-    std::wstring pattern = _ToUpperKey(pKeyCode);
-
-    size_t firstWildcard = std::wstring::npos;
-    for (size_t i = 0; i < pattern.size(); i++)
-    {
-        if (_IsWildcardChar(pattern[i]))
-        {
-            firstWildcard = i;
-            break;
-        }
-    }
-
-    // No wildcard char -> exact lookup.
-    if (firstWildcard == std::wstring::npos)
+    std::wstring key = _ToUpperKey(pKeyCode);
+    std::replace(key.begin(), key.end(), WUBI_WILDCARD_CHAR, L'?');
+    if (key.find(L'?') == std::wstring::npos)
     {
         CollectWord(pKeyCode, pItemList);
         return;
     }
-
-    std::wstring prefix = pattern.substr(0, firstWildcard);
-    auto first = _pCodeEntries;
-    auto last = _pCodeEntries + _pHdr->codeCount;
-    auto it = std::lower_bound(first, last, prefix,
-        [this](const DimeBinDict::CodeEntry& ce, const std::wstring& k) { return _CompareCode(ce, k) < 0; });
-
-    UINT collected = 0;
-    for (; it != last; ++it)
-    {
-        if (!_StartsWith(*it, prefix))
-        {
-            break;
-        }
-        if (_onlyCommon && !(it->reserved & DimeBinDict::kCodeHasCommonBit))
-        {
-            continue;
-        }
-        if (_MatchesWildcard(*it, pattern))
-        {
-            _AppendCodeWords(*it, pItemList, maxCount, collected, pHasMore);
-            if (pHasMore && *pHasMore)
-            {
-                return;
-            }
-        }
-    }
-
-    // 常用字模式下空码: 回退检索全码表.
-    if (pItemList->Count() == 0 && _onlyCommon && _emptyCodeSearchFull)
-    {
-        _onlyCommon = FALSE;
-        CollectWordForWildcard(pKeyCode, pItemList, maxCount, pHasMore);
-        _onlyCommon = TRUE;
-    }
+    CStringRange pattern;
+    pattern.Set(key.data(), key.size());
+    CollectWordByPrefix(&pattern, pItemList, maxCount, pHasMore, cursor);
 }
 
 //+---------------------------------------------------------------------------
@@ -569,9 +441,7 @@ VOID CBinaryDictionaryEngine::CollectWordFromConvertedStringForWildcard(_In_ CSt
         {
             continue;
         }
-        UINT collected = 0;
-        BOOL hasMore = FALSE;
-        _AppendCodeWords(*it, pItemList, 0, collected, &hasMore);
+        _AppendCodeWords(*it, pItemList);
     }
 
     // 常用字模式下空码: 回退检索全码表.
